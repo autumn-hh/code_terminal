@@ -1,5 +1,5 @@
 schema_version: 1
-updated: "2026-11-20"
+updated: "2026-11-24"
 
 project:
   name: "Code Terminal"
@@ -37,6 +37,17 @@ build_environment:
   - "tauri.macos.conf.json 的 app.windows 会整段替换基础窗口配置，修改窗口尺寸、标题或最小尺寸时必须同步更新该文件。"
 
 deployment:
+  yi_server:
+    owner: "毅哥"
+    host: "118.25.196.81"
+    container: "yi-workbench"
+    app_dir: "/opt/yi-workbench"
+    state_dir: "/var/lib/yi-workbench"
+    workspace_in_container: "/workspace/opencode-workbench"
+    pipeline_via_ssh: "http://127.0.0.1:39731/"
+    terminal_via_ssh: "http://127.0.0.1:48787/"
+    windows_launchers: "%LOCALAPPDATA%/Yi-Workbench/Open-Pipeline.cmd and Open-Terminal.cmd"
+    mcp_stdio_in_container: "node /opt/context/dist/mcp/server.js"
   release_sync_policy:
     - "After code changes are complete, keep the local git commit, origin/main, and the phone server deployment aligned to the same version whenever deployment is requested or implied."
     - "A change is not fully server-synced until the public phone server URL serves the latest built dist asset hashes."
