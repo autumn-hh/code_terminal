@@ -9,6 +9,7 @@
   place-items: center;
   min-width: 32px;
   min-height: 32px;
+  padding: 6px 0 0;
   color: var(--app-muted);
   background: transparent;
   border-radius: 6px;

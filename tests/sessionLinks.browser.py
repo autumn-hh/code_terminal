@@ -124,6 +124,7 @@ with tempfile.TemporaryDirectory(prefix="terminal-session-link-") as directory:
             copy = page.get_by_role("button", name="复制会话链接：" + title)
             copy.click()
             expect(copy.locator(".lucide-check")).to_be_visible()
+            expect(copy.locator(".lucide-link2")).to_be_visible()
             expect(page.get_by_role("status").filter(has_text="已复制会话链接")).to_have_class("visually-hidden")
             expect(page.locator(".session-link-feedback")).to_have_count(0)
             assert page.evaluate("navigator.clipboard.readText()") == url(project_id, thread_id)

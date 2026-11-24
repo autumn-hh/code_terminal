@@ -276,8 +276,9 @@ export function TerminalSelection({ terminal, hostRef, logRef, mode, visible, on
     {selection && <>
       <div className="terminal-selection-actions" role="group" aria-label="选中文字操作"
         style={{left:selection.x,top:selection.y}} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }}>
-        <button type="button" aria-label="复制到剪贴板" onClick={() => void copySelection(selection.text)}>
-          {status === "copied" ? <Check size={16} aria-hidden="true" /> : "复制到剪贴板"}
+        <button type="button" className="copy-feedback-button" onClick={() => void copySelection(selection.text)}>
+          复制到剪贴板
+          {status === "copied" && <Check className="copy-corner-check" size={12} aria-hidden="true" />}
         </button>
         <button type="button" onClick={() => { onPaste(selection.text); controllerRef.current?.clear(); window.getSelection()?.removeAllRanges(); }}>粘贴到输入栏</button>
         <span role="status" className={status === "failed" ? "terminal-copy-error" : "visually-hidden"}>

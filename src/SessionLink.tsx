@@ -42,9 +42,10 @@ export function CopySessionLink({ projectId, sessionId, title }: SessionReferenc
     }
   }
   return <>
-    <button type="button" className="session-link-copy" aria-label={`复制会话链接：${title}`}
+    <button type="button" className="session-link-copy copy-feedback-button" aria-label={`复制会话链接：${title}`}
       title="复制会话链接" onClick={() => void copyLink()}>
-      {status === "copied" ? <Check size={15} aria-hidden="true" /> : <Link2 size={15} aria-hidden="true" />}
+      <Link2 size={15} aria-hidden="true" />
+      {status === "copied" && <Check className="copy-corner-check" size={10} aria-hidden="true" />}
     </button>
     <span className={status === "failed" ? "session-link-feedback" : "visually-hidden"} role="status">
       {status === "copied" && "已复制会话链接"}

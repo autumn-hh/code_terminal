@@ -2429,6 +2429,14 @@ textarea {
   cursor: pointer;
   touch-action: manipulation;
 }
+.copy-feedback-button { position: relative; }
+.copy-corner-check {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  pointer-events: none;
+}
+.terminal-selection-actions .copy-feedback-button { padding-inline: 14px; }
 .terminal-selection-actions button:hover { background: color-mix(in srgb, var(--terminal-fg) 12%, transparent); }
 .terminal-selection-actions button:focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: -2px; }
 .terminal-selection-actions .terminal-copy-error {
