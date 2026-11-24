@@ -36,7 +36,8 @@ async (page) => {
   await copy.click();
   check(await page.evaluate(()=>navigator.clipboard.readText())==='this exact','Desktop drag copies substring');
   check(writes.length===0,'Copy sends no input');
-  check((await actions.innerText()).includes('已复制'),'Success feedback');
+  await copy.locator('svg.lucide-check').waitFor();
+  check(await actions.getByRole('status').evaluate(el => el.textContent === '已复制' && getComputedStyle(el).clipPath === 'inset(50%)'),'Success message is available only to assistive technology');
   await page.screenshot({path:'output/playwright/selection-desktop.png'});
   await page.evaluate(()=>{window.savedClipboard=navigator.clipboard;Object.defineProperty(navigator,'clipboard',{configurable:true,value:undefined});});
   await copy.click();

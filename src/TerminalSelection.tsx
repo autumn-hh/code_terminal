@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Terminal } from "@xterm/xterm";
+import { Check } from "lucide-react";
 import { copyTerminalText } from "./terminalClipboard";
 
 type Point = { x: number; y: number };
@@ -15,12 +16,27 @@ export function TerminalSelection({ terminal, hostRef, logRef, mode, visible, on
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
   const [touchSelection, setTouchSelection] = useState(false);
   const controllerRef = useRef<{
     adjust: (edge: "start" | "end", x: number, y: number) => void;
     clear: () => void;
   } | null>(null);
+
+  async function copySelection(text: string) {
+    try {
+      await copyTerminalText(text);
+      setStatus("copied");
+    } catch {
+      setStatus("failed");
+    }
+  }
+
+  useEffect(() => {
+    if (status !== "copied") return;
+    const timer = window.setTimeout(() => setStatus("idle"), 2800);
+    return () => window.clearTimeout(timer);
+  }, [status]);
 
   useEffect(() => {
     const host = hostRef.current, log = logRef.current, root = rootRef.current;
@@ -67,7 +83,7 @@ export function TerminalSelection({ terminal, hostRef, logRef, mode, visible, on
         next.start?.x === snapshot.start?.x && next.start?.y === snapshot.start?.y &&
         next.end?.x === snapshot.end?.x && next.end?.y === snapshot.end?.y) return;
       snapshot = next;
-      if ((next?.text ?? "") !== lastText) { lastText = next?.text ?? ""; setStatus(""); }
+      if ((next?.text ?? "") !== lastText) { lastText = next?.text ?? ""; setStatus("idle"); }
       setSelection(next);
     }
     function sync() {
@@ -204,7 +220,7 @@ export function TerminalSelection({ terminal, hostRef, logRef, mode, visible, on
       if (lastText && event.target instanceof Node && root.parentElement?.contains(event.target) &&
         (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
         event.preventDefault(); event.stopPropagation();
-        void copyTerminalText(lastText).then(() => setStatus('已复制'), () => setStatus('复制未成功，请重试或使用系统复制菜单。'));
+        void copySelection(lastText);
       }
     };
     const outside = (event: PointerEvent) => {
@@ -260,12 +276,13 @@ export function TerminalSelection({ terminal, hostRef, logRef, mode, visible, on
     {selection && <>
       <div className="terminal-selection-actions" role="group" aria-label="选中文字操作"
         style={{left:selection.x,top:selection.y}} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); }}>
-        <button type="button" onClick={async () => {
-          try { await copyTerminalText(selection.text); setStatus('已复制'); }
-          catch { setStatus('复制未成功，请重试或使用系统复制菜单。'); }
-        }}>复制到剪贴板</button>
+        <button type="button" aria-label="复制到剪贴板" onClick={() => void copySelection(selection.text)}>
+          {status === "copied" ? <Check size={16} aria-hidden="true" /> : "复制到剪贴板"}
+        </button>
         <button type="button" onClick={() => { onPaste(selection.text); controllerRef.current?.clear(); window.getSelection()?.removeAllRanges(); }}>粘贴到输入栏</button>
-        {status && <span role="status">{status}</span>}
+        <span role="status" className={status === "failed" ? "terminal-copy-error" : "visually-hidden"}>
+          {status === "failed" ? "复制未成功，请重试或使用系统复制菜单。" : status === "copied" ? "已复制" : ""}
+        </span>
       </div>
       {touchSelection && (['start','end'] as const).map(edge => selection[edge] && <button
         key={edge} type="button" className={'terminal-selection-handle '+edge} aria-label={edge==='start'?'调整选区起点':'调整选区终点'}

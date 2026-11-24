@@ -44,11 +44,12 @@ export function CopySessionLink({ projectId, sessionId, title }: SessionReferenc
   return <>
     <button type="button" className="session-link-copy" aria-label={`复制会话链接：${title}`}
       title="复制会话链接" onClick={() => void copyLink()}>
-      {status === "copied" ? <Check size={15} /> : <Link2 size={15} />}
+      {status === "copied" ? <Check size={15} aria-hidden="true" /> : <Link2 size={15} aria-hidden="true" />}
     </button>
-    {status !== "idle" && <span className="session-link-feedback" role="status">
-      {status === "copied" ? "已复制会话链接" : "复制失败，请检查浏览器剪贴板权限"}
-    </span>}
+    <span className={status === "failed" ? "session-link-feedback" : "visually-hidden"} role="status">
+      {status === "copied" && "已复制会话链接"}
+      {status === "failed" && "复制失败，请检查浏览器剪贴板权限"}
+    </span>
   </>;
 }
 
