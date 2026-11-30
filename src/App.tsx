@@ -565,8 +565,23 @@ export function App() {
     if (sessionLink || !currentProject?.id) return;
 
     setExpandedSessionProjectId(currentProject.id);
-    void loadCodexSessions(currentProject);
   }, [currentProject?.id, currentProject?.path, sessionLink]);
+
+  useEffect(() => {
+    if (sessionLink || !currentProject || expandedSessionProjectId !== currentProject.id ||
+      (isSidebarCollapsed && !mobileProjectsOpen)) return;
+
+    const refresh = () => {
+      if (document.visibilityState === "visible") void loadCodexSessions(currentProject);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [currentProject?.id, currentProject?.path, expandedSessionProjectId, isSidebarCollapsed, mobileProjectsOpen, sessionLink]);
 
   useEffect(() => {
     if (!draggedProjectId) return;
@@ -705,19 +720,14 @@ export function App() {
     setMobileProjectsOpen(false);
   }
 
-  async function loadCodexSessions(project: { id: string; path: string }, force = false) {
+  async function loadCodexSessions(project: { id: string; path: string }) {
     const key = codexSessionProjectKey(project);
-    const cached = codexSessionCache.get(project);
-    if (!force && cached !== undefined) {
-      setCodexSessionsByProject((current) => ({ ...current, [key]: cached }));
-      return;
-    }
 
     setLoadingCodexSessionProjectIds((current) => new Set(current).add(key));
     setCodexSessionErrors((current) => ({ ...current, [key]: null }));
     try {
       const sessions = await codexSessionCache.load(project, () =>
-        invoke<CodexSessionSummary[]>("list_codex_sessions", { projectId: project.id }), force);
+        invoke<CodexSessionSummary[]>("list_codex_sessions", { projectId: project.id }), true);
       setCodexSessionsByProject((current) => ({ ...current, [key]: sessions }));
     } catch (err) {
       setCodexSessionErrors((current) => ({ ...current, [key]: String(err) }));
@@ -732,7 +742,6 @@ export function App() {
 
   async function selectProject(projectId: string) {
     if (currentProject?.id === projectId) {
-      if (expandedSessionProjectId !== projectId) void loadCodexSessions(currentProject);
       setExpandedSessionProjectId((current) => (current === projectId ? null : projectId));
       return;
     }
@@ -764,7 +773,7 @@ export function App() {
     const project = updated.projects.find((item) => item.id === projectId) ??
       updated.projects.find((item) => item.id === updated.activeProjectId) ?? updated.projects[0];
     if (project) {
-      await loadCodexSessions(project, true);
+      await loadCodexSessions(project);
     }
   }
 
@@ -1527,7 +1536,7 @@ export function App() {
                           <span>历史会话</span>
                           <small>{sessions.length}</small>
                         </div>
-                        {sessionsLoading && (
+                        {sessionsLoading && sessions.length === 0 && (
                           <div className="project-session-status">正在读取...</div>
                         )}
                         {sessionsError && (
@@ -1535,7 +1544,7 @@ export function App() {
                             className="project-session-status action"
                             type="button"
                             title={sessionsError}
-                            onClick={() => void loadCodexSessions(project, true)}
+                            onClick={() => void loadCodexSessions(project)}
                           >
                             读取失败，点击重试
                           </button>
