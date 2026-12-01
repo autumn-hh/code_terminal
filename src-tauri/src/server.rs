@@ -90,12 +90,26 @@ struct TerminalStarted {
     cwd: String,
     windows_build_number: Option<u32>,
     keep_alive: bool,
+    #[serde(flatten)]
+    snapshot: Option<OutputSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutputSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     output: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output_sequence: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    output_truncated: Option<bool>,
+    output_segments: Option<Vec<OutputSegment>>,
+    output_sequence: u64,
+    output_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OutputSegment {
+    cols: u16,
+    rows: u16,
+    data: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +118,8 @@ struct TerminalOutput {
     session_id: String,
     data: String,
     sequence: u64,
+    cols: u16,
+    rows: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,7 +269,12 @@ struct TerminalBackgroundRequest { session_id: String, keep_alive: bool }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TerminalAttachRequest { session_id: String, after_sequence: Option<u64> }
+struct TerminalAttachRequest {
+    session_id: String,
+    after_sequence: Option<u64>,
+    #[serde(default)]
+    include_output_sizes: bool,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -313,31 +334,64 @@ struct TerminalSession {
     output: Arc<Mutex<OutputHistory>>,
 }
 
-#[derive(Default)]
-struct OutputHistory { chunks: VecDeque<(u64, String)>, bytes: usize, sequence: u64 }
+struct OutputHistory {
+    chunks: VecDeque<(u64, OutputSegment)>,
+    bytes: usize,
+    sequence: u64,
+    size: PtySize,
+}
 
 impl OutputHistory {
+    fn new(size: PtySize) -> Self {
+        Self { chunks: VecDeque::new(), bytes: 0, sequence: 0, size }
+    }
+
     fn push(&mut self, data: &str) -> u64 {
         self.sequence += 1;
         self.bytes += data.len();
-        self.chunks.push_back((self.sequence, data.to_owned()));
+        self.chunks.push_back((self.sequence, OutputSegment {
+            cols: self.size.cols, rows: self.size.rows, data: data.to_owned(),
+        }));
         while self.bytes > 64 * 1024 || self.chunks.len() > 1024 {
-            if let Some((_, chunk)) = self.chunks.pop_front() { self.bytes -= chunk.len(); }
+            if let Some((_, chunk)) = self.chunks.pop_front() { self.bytes -= chunk.data.len(); }
         }
         self.sequence
     }
-    fn snapshot(&self, after: Option<u64>) -> (String, bool) {
+
+    fn snapshot(&self, after: Option<u64>, include_sizes: bool) -> OutputSnapshot {
         let after = after.unwrap_or(0);
         let first = self.chunks.front().map(|(seq, _)| *seq).unwrap_or(self.sequence + 1);
-        (self.chunks.iter().filter(|(seq, _)| *seq > after).map(|(_, data)| data.as_str()).collect(),
-         after.saturating_add(1) < first)
+        let chunks = self.chunks.iter().filter(|(seq, _)| *seq > after).map(|(_, chunk)| chunk);
+        let (output, output_segments) = if include_sizes {
+            let mut segments: Vec<OutputSegment> = Vec::new();
+            for chunk in chunks {
+                if let Some(previous) = segments.last_mut() {
+                    if (previous.cols, previous.rows) == (chunk.cols, chunk.rows) {
+                        previous.data.push_str(&chunk.data);
+                        continue;
+                    }
+                }
+                segments.push(chunk.clone());
+            }
+            (None, Some(segments))
+        } else {
+            (Some(chunks.map(|chunk| chunk.data.as_str()).collect()), None)
+        };
+        OutputSnapshot {
+            output, output_segments, output_sequence: self.sequence,
+            output_truncated: after.saturating_add(1) < first,
+        }
     }
+}
+
+fn terminal_size(cols: u16, rows: u16) -> PtySize {
+    PtySize { cols: cols.max(20), rows: rows.max(8), pixel_width: 0, pixel_height: 0 }
 }
 
 enum TerminalControl {
     Write(String),
     WriteConfirmed(String, tokio::sync::oneshot::Sender<Result<(), String>>),
-    Resize { cols: u16, rows: u16 },
+    Resize { size: PtySize, confirm: tokio::sync::oneshot::Sender<Result<(), String>> },
     Stop,
 }
 
@@ -871,14 +925,16 @@ async fn terminal_resize(
     Json(request): Json<TerminalResizeRequest>,
 ) -> Result<StatusCode, ApiError> {
     authorize(&state.config, &headers, query.token.as_deref())?;
+    let (confirm, applied) = tokio::sync::oneshot::channel();
     send_terminal_control(
         &state.terminals,
         &request.session_id,
         TerminalControl::Resize {
-            cols: request.cols,
-            rows: request.rows,
+            size: terminal_size(request.cols, request.rows), confirm,
         },
     )?;
+    applied.await.map_err(|_| ApiError::internal("终端尺寸调整未完成"))?
+        .map_err(ApiError::internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -952,12 +1008,10 @@ async fn terminal_attach(
     session.last_seen = Instant::now();
     let output = session.output.lock().map_err(lock_error)?;
     session.lease_enabled = true;
-    let (data, truncated) = output.snapshot(request.after_sequence);
     Ok(Json(TerminalStarted {
         session_id: request.session_id, shell: session.shell.clone(), cwd: session.cwd.clone(),
-        windows_build_number: None, keep_alive: session.keep_alive, output: Some(data),
-        output_sequence: Some(output.sequence),
-        output_truncated: Some(truncated),
+        windows_build_number: None, keep_alive: session.keep_alive,
+        snapshot: Some(output.snapshot(request.after_sequence, request.include_output_sizes)),
     }))
 }
 
@@ -1153,13 +1207,9 @@ fn start_terminal_session(
 
     let (program, args, shell_label) = default_terminal_shell();
     let pty_system = native_pty_system();
+    let initial_size = terminal_size(cols, rows);
     let pair = pty_system
-        .openpty(PtySize {
-            rows: rows.max(8),
-            cols: cols.max(20),
-            pixel_width: 0,
-            pixel_height: 0,
-        })
+        .openpty(initial_size)
         .map_err(|error| ApiError::internal(error.to_string()))?;
     let mut command = CommandBuilder::new(program);
     for arg in args {
@@ -1192,7 +1242,7 @@ fn start_terminal_session(
     let events_for_output = state.events.clone();
     let events_for_exit = state.events.clone();
     let terminals_for_exit = state.terminals.clone();
-    let output_history = Arc::new(Mutex::new(OutputHistory::default()));
+    let output_history = Arc::new(Mutex::new(OutputHistory::new(initial_size)));
 
     {
         let mut sessions = state.terminals.lock().map_err(lock_error)?;
@@ -1219,6 +1269,7 @@ fn start_terminal_session(
         );
     }
 
+    let control_history = output_history.clone();
     if let Err(error) = thread::Builder::new().name("terminal-control".into()).spawn(move || {
         let mut writer = writer;
         let master = master;
@@ -1244,13 +1295,15 @@ fn start_terminal_session(
                         break;
                     }
                 }
-                TerminalControl::Resize { cols, rows } => {
-                    let _ = master.resize(PtySize {
-                        rows: rows.max(8),
-                        cols: cols.max(20),
-                        pixel_width: 0,
-                        pixel_height: 0,
-                    });
+                TerminalControl::Resize { size, confirm } => {
+                    // Publish the new size and append output under the same lock.
+                    let result = control_history.lock().map_err(|error| error.to_string())
+                        .and_then(|mut history| {
+                            master.resize(size).map_err(|error| error.to_string())?;
+                            history.size = size;
+                            Ok(())
+                        });
+                    let _ = confirm.send(result);
                 }
                 TerminalControl::Stop => break,
             }
@@ -1293,9 +1346,7 @@ fn start_terminal_session(
         cwd: path_to_string(&cwd),
         windows_build_number: None,
         keep_alive: false,
-        output: None,
-        output_sequence: None,
-        output_truncated: None,
+        snapshot: None,
     })
 }
 
@@ -1454,13 +1505,14 @@ fn emit_terminal_text(events: &broadcast::Sender<ServerEvent>, session_id: &str,
         return;
     }
 
-    let sequence = if let Ok(mut history) = output.lock() {
-        history.push(&data)
-    } else { 0 };
+    let mut history = output.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let sequence = history.push(&data);
     let _ = events.send(ServerEvent::TerminalOutput(TerminalOutput {
         session_id: session_id.to_string(),
         data,
         sequence,
+        cols: history.size.cols,
+        rows: history.size.rows,
     }));
 }
 
@@ -1863,17 +1915,55 @@ mod tests {
 
     #[test]
     fn output_snapshot_is_bounded_and_sequence_delta_is_exact() {
-        let mut history = OutputHistory::default();
+        let mut history = OutputHistory::new(terminal_size(80, 24));
         assert_eq!(history.push("first"), 1);
         assert_eq!(history.push("中文"), 2);
-        assert_eq!(history.snapshot(Some(1)), ("中文".into(), false));
+        let legacy = history.snapshot(Some(1), false);
+        assert_eq!(serde_json::to_value(legacy).unwrap(), serde_json::json!({
+            "output": "中文", "outputSequence": 2, "outputTruncated": false,
+        }));
         for _ in 0..100 { history.push(&"中".repeat(2000)); }
         assert!(history.bytes <= 64 * 1024);
-        let (recent, truncated) = history.snapshot(Some(2));
-        assert!(truncated);
-        assert!(recent.chars().all(|c| c == '中'));
-        assert_eq!(history.snapshot(Some(history.sequence)), ("".into(), false));
-        assert!(!history.snapshot(Some(history.sequence - 1)).1);
+        let recent = history.snapshot(Some(2), false);
+        assert!(recent.output_truncated);
+        let text = recent.output.unwrap();
+        assert!(text.chars().all(|c| c == '中'));
+        let segmented = history.snapshot(Some(2), true);
+        assert!(segmented.output_truncated);
+        assert_eq!(segmented.output_segments.unwrap()[0].data, text);
+        let empty = history.snapshot(Some(history.sequence), false);
+        assert_eq!(empty.output.as_deref(), Some(""));
+        assert!(!empty.output_truncated);
+        assert!(!history.snapshot(Some(history.sequence - 1), true).output_truncated);
+    }
+
+    #[test]
+    fn output_segments_preserve_resize_order_and_sequence_boundaries() {
+        let history = Mutex::new(OutputHistory::new(terminal_size(10, 5)));
+        let (events, mut receiver) = broadcast::channel(8);
+        for (cols, rows, data) in [(20, 8, "a"), (20, 8, "b"), (80, 24, "中"), (80, 25, "d"), (20, 8, "e")] {
+            if data != "a" { history.lock().unwrap().size = terminal_size(cols, rows); }
+            emit_terminal_text(&events, "test", data.to_owned(), &history);
+            let ServerEvent::TerminalOutput(output) = receiver.try_recv().unwrap() else { panic!("expected output") };
+            assert_eq!((output.cols, output.rows, output.data.as_str()), (cols, rows, data));
+        }
+        let history = history.lock().unwrap();
+        let response = TerminalStarted {
+            session_id: "test".into(), shell: "sh".into(), cwd: "/".into(), windows_build_number: None,
+            keep_alive: true, snapshot: Some(history.snapshot(None, true)),
+        };
+        let json = serde_json::to_value(response).unwrap();
+        assert!(json.get("output").is_none());
+        assert_eq!(json["outputSequence"], 5);
+        assert_eq!(json["outputTruncated"], false);
+        assert_eq!(json["outputSegments"], serde_json::json!([
+            { "cols": 20, "rows": 8, "data": "ab" }, { "cols": 80, "rows": 24, "data": "中" },
+            { "cols": 80, "rows": 25, "data": "d" }, { "cols": 20, "rows": 8, "data": "e" },
+        ]));
+        assert_eq!(history.snapshot(Some(1), true).output_segments.unwrap()[0].data, "b");
+        assert!(history.snapshot(Some(5), true).output_segments.unwrap().is_empty());
+        let request: TerminalAttachRequest = serde_json::from_value(serde_json::json!({"sessionId":"test"})).unwrap();
+        assert!(!request.include_output_sizes);
     }
 }
 

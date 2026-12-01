@@ -68,6 +68,7 @@ export interface TerminalStarted {
   windowsBuildNumber?: number | null;
   keepAlive?: boolean;
   output?: string;
+  outputSegments?: { cols: number; rows: number; data: string }[];
   outputSequence?: number;
   outputTruncated?: boolean;
 }
@@ -83,6 +84,8 @@ export interface ServerTerminalSession {
 export interface TerminalOutput {
   sessionId: string;
   data: string;
+  cols?: number;
+  rows?: number;
   sequence?: number;
 }
 

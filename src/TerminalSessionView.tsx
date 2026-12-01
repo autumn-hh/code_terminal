@@ -285,7 +285,9 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
     const pendingRawInputRef = useRef<string | null>(null);
     const lastCommandIdRef = useRef<number | null>(null);
     const isLifecycleStoppingRef = useRef(false);
-    const outputQueueRef = useRef<string[]>([]);
+    const outputQueueRef = useRef<(string | (() => void))[]>([]);
+    const queuedOutputSizeRef = useRef<{ cols: number; rows: number } | null>(null);
+    const replayViewportRef = useRef<{ cols: number; rows: number } | null>(null);
     const outputWriterActiveRef = useRef(false);
     const outputSettleFrameRef = useRef<number | null>(null);
     const outputCursorSuppressedRef = useRef(false);
@@ -2088,7 +2090,17 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       });
     }
 
+    function restoreReplayViewport() {
+      queuedOutputSizeRef.current = null;
+      const viewport = replayViewportRef.current;
+      if (!viewport) return;
+      replayViewportRef.current = null;
+      terminalRef.current?.resize(viewport.cols, viewport.rows);
+      scheduleFitAndResize({ force: true });
+    }
+
     function clearOutputQueue() {
+      restoreReplayViewport();
       if (outputSettleFrameRef.current !== null) {
         window.cancelAnimationFrame(outputSettleFrameRef.current);
         outputSettleFrameRef.current = null;
@@ -2110,6 +2122,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
     }
 
     function discardQueuedOutput() {
+      restoreReplayViewport();
       outputQueueRef.current = [];
       outputWriterActiveRef.current = false;
       liveTuiOutputQueuedRef.current = false;
@@ -2164,9 +2177,11 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
 
     function pumpTerminalOutput() {
       const terminal = terminalRef.current;
-      const next = takeTerminalOutputBatch(outputQueueRef.current);
+      const queue = outputQueueRef.current;
+      const next = takeTerminalOutputBatch(queue);
 
       if (!terminal || !next) {
+        restoreReplayViewport();
         outputWriterActiveRef.current = false;
         writeTuiDebugLog("output-pump-drained", {
           hadTerminal: Boolean(terminal),
@@ -2198,6 +2213,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       }
 
       terminal.write(next, () => {
+        if (queue !== outputQueueRef.current) return;
         logCursorDebug("terminal-write-complete");
         if (liveTuiOutputQueuedRef.current) {
           scheduleLiveTuiSnapshot();
@@ -2206,7 +2222,15 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       });
     }
 
-    function enqueueTerminalOutput(data: string) {
+    function enqueueSnapshot(snapshot: TerminalStarted) {
+      if (snapshot.outputSegments) {
+        for (const segment of snapshot.outputSegments) enqueueTerminalOutput(segment.data, segment);
+      } else if (snapshot.output) {
+        enqueueTerminalOutput(snapshot.output);
+      }
+    }
+
+    function enqueueTerminalOutput(data: string, size?: { cols?: number; rows?: number }) {
       if (!data) return;
       terminalPerformance.output(tabId);
 
@@ -2237,6 +2261,17 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         appendConversationMessage("terminal", displayData);
       }
       suppressCursorDuringOutput();
+      const cols = size?.cols;
+      const rows = size?.rows;
+      const queuedSize = queuedOutputSizeRef.current;
+      if (terminal && cols && rows && (queuedSize?.cols !== cols || queuedSize.rows !== rows)) {
+        queuedOutputSizeRef.current = { cols, rows };
+        outputQueueRef.current.push(() => {
+          if (terminal.cols === cols && terminal.rows === rows) return;
+          replayViewportRef.current ??= { cols: terminal.cols, rows: terminal.rows };
+          terminal.resize(cols, rows);
+        });
+      }
       for (let index = 0; index < displayData.length; index += outputChunkSize) {
         outputQueueRef.current.push(displayData.slice(index, index + outputChunkSize));
       }
@@ -2521,6 +2556,9 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       // the post-input cursor suppression hold must NOT postpone layout fitting.
       if (terminalImeCompositionActiveRef.current) return null;
 
+      // Measure the phone for the PTY without reflowing an unfinished history write.
+      if (replayViewportRef.current) return fit.proposeDimensions() ?? replayViewportRef.current;
+
       const hostSize = getTerminalHostSize();
       if (!hostSize || hostSize.width <= 0 || hostSize.height <= 0 ||
           (!options.force && !hasTerminalHostSizeChanged(hostSize))) {
@@ -2531,6 +2569,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       }
 
       fit.fit();
+      queuedOutputSizeRef.current = null;
       lastFitHostSizeRef.current = hostSize;
       return {
         cols: terminal.cols || 100,
@@ -2557,7 +2596,9 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         sessionId,
         cols: size.cols,
         rows: size.rows,
-      }).catch(() => undefined);
+      }).catch(() => {
+        if (sessionIdRef.current === sessionId && lastResizeRef.current === size) lastResizeRef.current = null;
+      });
     }
 
     async function synchronizeStartupSize(sessionId: string) {
@@ -2644,9 +2685,10 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         attachOutputCharsRef.current = 0;
         attachOutputOverflowRef.current = false;
         lastOutputSequenceRef.current = 0;
-        lastResizeRef.current = size;
+        lastResizeRef.current = attaching ? null : size;
 
         const started = await invoke<TerminalStarted>(attaching ? "terminal_attach" : "terminal_start", {
+          ...(attaching ? { includeOutputSizes: true } : {}),
           sessionId,
           projectId: requestedProjectId,
           cols: size.cols,
@@ -2687,11 +2729,11 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         if (attaching) {
           if (started.outputTruncated) terminal.writeln("\x1b[38;5;245m已恢复最近输出；较早内容已超出服务器缓存。\x1b[0m");
           lastOutputSequenceRef.current = started.outputSequence ?? 0;
-          if (started.output) enqueueTerminalOutput(started.output);
+          enqueueSnapshot(started);
           for (const output of attachOutputOverflowRef.current ? [] : attachOutputRef.current) {
             if (output.sequence !== undefined && output.sequence <= lastOutputSequenceRef.current) continue;
             if (output.sequence !== undefined) lastOutputSequenceRef.current = output.sequence;
-            enqueueTerminalOutput(output.data);
+            enqueueTerminalOutput(output.data, output);
           }
           if (attachOutputOverflowRef.current) outputRecoveryAgainRef.current = true;
         } else {
@@ -2766,7 +2808,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       attachOutputOverflowRef.current = false;
       try {
         const recovered = await invoke<TerminalStarted>("terminal_attach", {
-          sessionId: id, afterSequence: lastOutputSequenceRef.current,
+          sessionId: id, afterSequence: lastOutputSequenceRef.current, includeOutputSizes: true,
         });
         if (sessionIdRef.current !== id) {
           releaseServerSession(id);
@@ -2777,12 +2819,12 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
           terminalRef.current?.reset();
           terminalRef.current?.writeln("\x1b[38;5;245m断线期间输出超出缓存，已恢复最近内容。\x1b[0m");
         }
-        if (recovered.output) enqueueTerminalOutput(recovered.output);
+        enqueueSnapshot(recovered);
         lastOutputSequenceRef.current = recovered.outputSequence ?? lastOutputSequenceRef.current;
         for (const output of attachOutputOverflowRef.current ? [] : attachOutputRef.current) {
           if (output.sequence !== undefined && output.sequence <= lastOutputSequenceRef.current) continue;
           if (output.sequence !== undefined) lastOutputSequenceRef.current = output.sequence;
-          enqueueTerminalOutput(output.data);
+          enqueueTerminalOutput(output.data, output);
         }
         if (attachOutputOverflowRef.current) outputRecoveryAgainRef.current = true;
         setSession(current => current?.sessionId === id ? { ...current, keepAlive: recovered.keepAlive } : current);
@@ -2791,7 +2833,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
           for (const output of attachOutputRef.current) {
             if (output.sequence !== undefined && output.sequence <= lastOutputSequenceRef.current) continue;
             if (output.sequence !== undefined) lastOutputSequenceRef.current = output.sequence;
-            enqueueTerminalOutput(output.data);
+            enqueueTerminalOutput(output.data, output);
           }
           onError(`恢复断线输出失败：${String(error)}`);
         }
@@ -2799,6 +2841,8 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         if (attachingSessionRef.current === id) {
           attachingSessionRef.current = null;
           attachOutputRef.current = [];
+          lastResizeRef.current = null;
+          scheduleFitAndResize({ force: true, settle: true });
           if (outputRecoveryAgainRef.current && sessionIdRef.current === id) void recoverSessionOutput();
         }
       }
@@ -3118,7 +3162,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
             if (event.payload.sequence <= lastOutputSequenceRef.current) return;
             lastOutputSequenceRef.current = event.payload.sequence;
           }
-          enqueueTerminalOutput(event.payload.data);
+          enqueueTerminalOutput(event.payload.data, event.payload);
         }
       });
       const unlistenReconnect = listen<TerminalExit>("terminal-reconnect", event => {
