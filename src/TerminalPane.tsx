@@ -22,8 +22,8 @@ import {
 } from "./TerminalSessionView";
 import { formatPastedImagePath } from "./clipboardImages";
 import { uploadAttachment } from "./tauriRuntime";
-import { createClientId } from "./ids";
-import { getTabIdForProjectFocus } from "./terminalTabFocus";
+import { createClientId, isUuid } from "./ids";
+import { getTabIdForProjectFocus, openHistoryTab } from "./terminalTabFocus";
 import { parseTabNameCommand, readSessionName, saveSessionName, sessionNameFromTitle } from "./terminalTitle";
 import type { ServerTerminalSession, TerminalAppearanceSettings, TerminalCommandRequest } from "./types";
 
@@ -83,6 +83,7 @@ interface TerminalTab {
   projectPath?: string | null;
   title: string;
   attachSessionId?: string;
+  historySessionId?: string;
   automaticName?: string;
   automaticNameFromHistory?: boolean;
   customName?: string | null;
@@ -1203,19 +1204,30 @@ export function TerminalPane({
     }
 
     lastSessionResumeRequestIdRef.current = sessionResumeRequest.id;
-    const projectTab = terminalTabs.tabs.find((tab) => tab.projectId === sessionResumeRequest.projectId);
-    if (!projectTab) {
-      lastSessionResumeRequestIdRef.current = null;
+    const historySessionId = sessionResumeRequest.sessionId.trim().toLowerCase();
+    if (!isUuid(historySessionId)) {
+      onError("历史会话编号无效");
       return;
     }
+    const tab = {
+      ...createTerminalTab(nextTabIndexRef.current, activeProjectBinding),
+      projectId: sessionResumeRequest.projectId,
+      historySessionId,
+      automaticName: sessionResumeRequest.title || "",
+      automaticNameFromHistory: true,
+    };
+    if (!terminalTabs.tabs.some(item => item.projectId === tab.projectId && item.historySessionId === historySessionId)) {
+      nextTabIndexRef.current += 1;
+    }
+    setTerminalTabs(current => openHistoryTab(current, tab));
+  }, [activeProjectId, activeProjectBinding, onError, sessionResumeRequest, terminalTabs.tabs]);
 
-    const tabId = projectTab.id;
-    setTerminalTabs((current) => ({ ...current, activeTabId: tabId,
-      tabs:current.tabs.map(tab => tab.id === tabId ? {...tab,automaticName:sessionResumeRequest.title || "",automaticNameFromHistory:true,customName:null} : tab) }));
-    window.setTimeout(() => {
-      void terminalHandlesRef.current[tabId]?.resumeCodexSession(sessionResumeRequest.sessionId);
-    }, 0);
-  }, [activeProjectId, sessionResumeRequest, terminalTabs.activeTabId, terminalTabs.tabs]);
+  const clearHistorySession = useCallback((tabId: string) => {
+    setTerminalTabs(current => {
+      if (!current.tabs.some(tab => tab.id === tabId && tab.historySessionId)) return current;
+      return { ...current, tabs: current.tabs.map(tab => tab.id === tabId ? { ...tab, historySessionId: undefined } : tab) };
+    });
+  }, []);
 
   useEffect(() => {
     if (!terminalAttachRequest || lastTerminalAttachRequestIdRef.current === terminalAttachRequest.id) return;
@@ -1489,6 +1501,8 @@ export function TerminalPane({
                 isVisible={visibleTabIds.has(tab.id)}
                 activeProjectId={tab.projectId || null}
                 attachSessionId={tab.attachSessionId}
+                initialHistorySessionId={tab.historySessionId}
+                onHistorySessionEnd={clearHistorySession}
                 appearance={appearance}
                 commandRequest={routedCommand?.tabId === tab.id ? routedCommand.request : null}
                 onError={onError}

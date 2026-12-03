@@ -13,7 +13,7 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { formatPastedImagePath, getClipboardImageItem, saveClipboardImage } from "./clipboardImages";
-import { createClientId, isUuid } from "./ids";
+import { createClientId } from "./ids";
 import { invoke, isTauriRuntime, listen, releaseServerSession } from "./tauriRuntime";
 import { getXtermTheme } from "./terminalThemes";
 import type {
@@ -214,7 +214,6 @@ export interface TerminalSessionRuntime {
 export interface TerminalSessionHandle {
   setBackground: (keepAlive: boolean) => Promise<void>;
   restartSession: () => Promise<void>;
-  resumeCodexSession: (sessionId: string) => Promise<void>;
   stopSession: () => Promise<void>;
   focus: () => void;
   fit: () => void;
@@ -229,6 +228,8 @@ interface TerminalSessionViewProps {
   isVisible: boolean;
   activeProjectId?: string | null;
   attachSessionId?: string;
+  initialHistorySessionId?: string;
+  onHistorySessionEnd: (tabId: string) => void;
   appearance: TerminalAppearanceSettings;
   commandRequest?: TerminalCommandRequest | null;
   onError: (message: string) => void;
@@ -244,6 +245,8 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       isVisible,
       activeProjectId,
       attachSessionId,
+      initialHistorySessionId,
+      onHistorySessionEnd,
       appearance,
       commandRequest,
       onError,
@@ -259,6 +262,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
     const fitRef = useRef<FitAddon | null>(null);
     const sessionIdRef = useRef<string | null>(null);
     const initialAttachSessionRef = useRef(attachSessionId);
+    const pendingHistoryRef = useRef(initialHistorySessionId);
     const attachingSessionRef = useRef<string | null>(null);
     const attachOutputRef = useRef<TerminalOutput[]>([]);
     const attachOutputCharsRef = useRef(0);
@@ -2745,7 +2749,8 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         if (!isTauriRuntime() && started.shell === "Browser preview") {
           terminal.writeln(`\x1b[38;5;245m${browserPreviewMessage}\x1b[0m`);
         }
-        if (pendingRawInputRef.current) {
+        const historyId = pendingHistoryRef.current;
+        if (historyId || pendingRawInputRef.current) {
           try {
             await synchronizeStartupSize(started.sessionId);
           } catch (error) {
@@ -2753,10 +2758,20 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
             // a failed resize must neither orphan it nor launch at a stale size.
             if (sessionIdRef.current === started.sessionId && !isLifecycleStoppingRef.current) {
               pendingRawInputRef.current = null;
+              if (historyId) clearHistorySession();
               onError(`终端尺寸同步失败，待执行命令未发送，请重试：${String(error)}`);
               scheduleFitAndResize({ force: true, settle: true });
             }
             return;
+          }
+        }
+        if (historyId && pendingHistoryRef.current === historyId && sessionIdRef.current === started.sessionId) {
+          pendingHistoryRef.current = undefined;
+          try {
+            await invoke("terminal_write", { sessionId: started.sessionId, data: formatCommandInput(`codex resume ${historyId}`) });
+          } catch (error) {
+            clearHistorySession();
+            reportTerminalError(error);
           }
         }
         await flushPendingRawInput(started.sessionId);
@@ -2771,6 +2786,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         lastResizeRef.current = null;
         lastFitHostSizeRef.current = null;
         const message = String(err);
+        if (!pendingStartSessionRef.current) clearHistorySession();
         writeTuiDebugLog("session-start-error", { message });
         terminal.writeln(`\x1b[31m${message}\x1b[0m`);
         onError(message);
@@ -2789,6 +2805,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
     }
 
     async function restartSession() {
+      clearHistorySession();
       initialAttachSessionRef.current = undefined;
       await stopSession();
       await startSession();
@@ -2848,18 +2865,9 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       }
     }
 
-    async function resumeCodexSession(sessionId: string) {
-      const normalizedSessionId = sessionId.trim();
-      if (!isUuid(normalizedSessionId)) {
-        onError("历史会话编号无效");
-        return;
-      }
-
-      setWindowTitle(null);
-      await stopSession();
-      setConversationMessages([]);
-      pendingRawInputRef.current = formatCommandInput(`codex resume ${normalizedSessionId}`);
-      await startSession({ restartIfStarting: true });
+    function clearHistorySession() {
+      pendingHistoryRef.current = undefined;
+      onHistorySessionEnd(tabId);
     }
 
     useImperativeHandle(ref, () => ({
@@ -2877,8 +2885,10 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         }
       },
       restartSession,
-      resumeCodexSession,
-      stopSession,
+      async stopSession() {
+        clearHistorySession();
+        await stopSession();
+      },
       focus() {
         if (viewMode === "terminal" && !window.matchMedia("(pointer: coarse)").matches) {
           terminalRef.current?.focus();
@@ -3172,6 +3182,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       const unlistenExit = listen<TerminalExit>("terminal-exit", (event) => {
         if (event.payload.sessionId !== sessionIdRef.current) return;
         const incompleteOutput = terminalCursorOutputFilterRef.current.flush();
+        clearHistorySession();
         if (incompleteOutput) enqueueTerminalOutput(incompleteOutput);
         sessionIdRef.current = null;
         dialogConversationStartedRef.current = false;
