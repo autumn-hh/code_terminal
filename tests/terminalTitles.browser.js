@@ -13,7 +13,11 @@ async (page) => {
   await page.setViewportSize({width:1280,height:850});
   await page.route('**/api/load_state',r=>r.fulfill({json:{projects:[project],activeProjectId:project.id}}));
   await page.route('**/api/initial_project_id',r=>r.fulfill({json:null}));
-  await page.route('**/api/list_codex_sessions',r=>r.fulfill({json:[{id:'11111111-2222-4333-8444-555555555555',title:'恢复历史会话名称',cwd:project.path,updatedAt:1}]}));
+  const idleHistoryId='22222222-2222-4333-8444-555555555555';
+  await page.route('**/api/list_codex_sessions',r=>r.fulfill({json:[
+    {id:'11111111-2222-4333-8444-555555555555',title:'恢复历史会话名称',cwd:project.path,updatedAt:1},
+    {id:idleHistoryId,title:'空闲终端历史',cwd:project.path,updatedAt:2},
+  ]}));
   await page.route('**/api/events_ticket',r=>r.fulfill({json:{ticket:null,sessionLease:true}}));
   await page.routeWebSocket('**/api/events*',ws=>{socket=ws;});
   await page.route('**/api/terminal_*',async r=>{
@@ -123,6 +127,15 @@ async (page) => {
   check(await activeTitle().getAttribute('title')==='opencode-workbench · 恢复后重命名','Real session title replaces the history fallback');
   await output(resumed,'opencode-workbench');
   check(!(await activeTitle().getAttribute('title')).includes('恢复'),'An unnamed title after a named session does not revive stale history');
+  await page.getByTitle('新建终端',{exact:true}).click();
+  await page.waitForTimeout(600);
+  const idleSession=starts.at(-1).sessionId, idleStarts=starts.length, idleTabs=await page.getByRole('tab').count();
+  socket.send(JSON.stringify({type:'terminalOutput',payload:{sessionId:idleSession,data:'\r\nPS D:\\project> '}}));
+  await page.waitForTimeout(200);
+  await page.locator('.project-session-item').filter({hasText:'空闲终端历史'}).click();
+  await page.waitForFunction(()=>document.querySelector('.terminal-cell.active .terminal-cell-title')?.title.endsWith('空闲终端历史'));
+  check(starts.length===idleStarts && await page.getByRole('tab').count()===idleTabs,'Idle shell keeps its tab and PTY');
+  check(writes.filter(w=>w.sessionId===idleSession && w.data.trim()==='codex resume '+idleHistoryId).length===1,'History command sent once to the idle shell');
   await page.evaluate(()=>{
     const key='opencode-workbench.session-names';
     localStorage.setItem(key,JSON.stringify({...JSON.parse(localStorage.getItem(key)),

@@ -1,7 +1,8 @@
 import { TerminalQuickScroll, type ScrollPosition } from "./TerminalQuickScroll";
 import { copyTerminalText } from "./terminalClipboard";
 import { TerminalSelection } from "./TerminalSelection";
-import { stableTerminalTitle } from "./terminalTitle";
+import { sessionNameFromTitle, stableTerminalTitle } from "./terminalTitle";
+import { isEmptyShellPrompt } from "./terminalTabFocus";
 import { TerminalProgramScroll, usesProgramScroll } from "./terminalProgramScroll";
 import { terminalPerformance } from "./terminalPerformance";
 import { FitAddon } from "@xterm/addon-fit";
@@ -212,6 +213,8 @@ export interface TerminalSessionRuntime {
 }
 
 export interface TerminalSessionHandle {
+  canResumeInShell: () => boolean;
+  resumeInShell: (historyId: string) => void;
   setBackground: (keepAlive: boolean) => Promise<void>;
   restartSession: () => Promise<void>;
   stopSession: () => Promise<void>;
@@ -263,6 +266,8 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
     const sessionIdRef = useRef<string | null>(null);
     const initialAttachSessionRef = useRef(attachSessionId);
     const pendingHistoryRef = useRef(initialHistorySessionId);
+    const historyCommandRef = useRef<"sent" | "running" | null>(null);
+    const shellInputRef = useRef<"untouched" | "awaiting-output" | "used">("untouched");
     const attachingSessionRef = useRef<string | null>(null);
     const attachOutputRef = useRef<TerminalOutput[]>([]);
     const attachOutputCharsRef = useRef(0);
@@ -2289,6 +2294,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
     function writeRawTerminalInput(data: string) {
       const sessionId = sessionIdRef.current;
       if (!sessionId || !data) return;
+      shellInputRef.current = "awaiting-output";
 
       if (/^\x1b(?:\[[ABHF]|O[ABHF]|\[[56]~)/.test(data)) programScrollRef.current?.request(performance.now());
       stabilizeTerminalTuiImeForInput(data);
@@ -2669,6 +2675,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
 
       pendingStartSessionRef.current = false;
       isStartingRef.current = true;
+      shellInputRef.current = initialAttachSessionRef.current ? "used" : "untouched";
       isLifecycleStoppingRef.current = false;
       setIsStarting(true);
       clearOutputQueue();
@@ -2766,13 +2773,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
           }
         }
         if (historyId && pendingHistoryRef.current === historyId && sessionIdRef.current === started.sessionId) {
-          pendingHistoryRef.current = undefined;
-          try {
-            await invoke("terminal_write", { sessionId: started.sessionId, data: formatCommandInput(`codex resume ${historyId}`) });
-          } catch (error) {
-            clearHistorySession();
-            reportTerminalError(error);
-          }
+          await sendHistoryCommand(started.sessionId, historyId);
         }
         await flushPendingRawInput(started.sessionId);
         if (sessionIdRef.current === started.sessionId && !isLifecycleStoppingRef.current) {
@@ -2867,10 +2868,60 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
 
     function clearHistorySession() {
       pendingHistoryRef.current = undefined;
+      historyCommandRef.current = null;
       onHistorySessionEnd(tabId);
     }
 
+    function shellPromptLine() {
+      const terminal = terminalRef.current;
+      if (!terminal || terminal.buffer.active.type !== "normal" || terminal.modes.mouseTrackingMode !== "none") return null;
+      const buffer = terminal.buffer.active;
+      let row = buffer.baseY + buffer.cursorY;
+      let line = buffer.getLine(row);
+      if (!line) return null;
+      let text = line.translateToString(true);
+      while (line.isWrapped && row > 0) {
+        line = buffer.getLine(--row);
+        if (!line) return null;
+        text = line.translateToString(false) + text;
+      }
+      return text;
+    }
+
+    function canResumeInShell() {
+      if (!terminalRef.current || pendingHistoryRef.current || historyCommandRef.current || attachingSessionRef.current ||
+          initialAttachSessionRef.current || pendingRawInputRef.current || pendingSubmitTimerRef.current) return false;
+      if (!sessionIdRef.current) return true;
+      if (shellInputRef.current === "awaiting-output" || outputWriterActiveRef.current) return false;
+      const line = shellPromptLine();
+      if (line === null) return false;
+      if (isEmptyShellPrompt(line)) return true;
+      return shellInputRef.current === "untouched" && !hasLiveTuiSnapshotContext() &&
+        (!windowTitle || sessionNameFromTitle(windowTitle) === null) && !isCodexTuiActivePromptLine(line);
+    }
+
+    async function sendHistoryCommand(sessionId: string, historyId: string) {
+      pendingHistoryRef.current = undefined;
+      historyCommandRef.current = "sent";
+      shellInputRef.current = "awaiting-output";
+      try {
+        await invoke("terminal_write", { sessionId, data: formatCommandInput(`codex resume ${historyId}`) });
+      } catch (error) {
+        if (sessionIdRef.current === sessionId) clearHistorySession();
+        reportTerminalError(error);
+      }
+    }
+
     useImperativeHandle(ref, () => ({
+      canResumeInShell,
+      resumeInShell(historyId) {
+        const id = sessionIdRef.current;
+        if (id) void sendHistoryCommand(id, historyId);
+        else {
+          pendingHistoryRef.current = historyId;
+          void startSession();
+        }
+      },
       async setBackground(keepAlive) {
         const id = sessionIdRef.current;
         if (!id || isTauriRuntime() || backgroundBusy) return;
@@ -3043,6 +3094,12 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       });
       const scrollbackBufferDisposable = terminal.buffer.onBufferChange(syncScrollbackAvailability);
       const scrollModeDisposable = terminal.onWriteParsed(() => {
+        if (shellInputRef.current === "awaiting-output") shellInputRef.current = "used";
+        if (historyCommandRef.current) {
+          const line = shellPromptLine();
+          if (line === null || !isEmptyShellPrompt(line)) historyCommandRef.current = "running";
+          else if (historyCommandRef.current === "running") clearHistorySession();
+        }
         // Mode-only escape sequences need not trigger a render or buffer change.
         // Only synchronize on ownership changes; ordinary output stays onRender.
         if (usesProgramScroll(terminal.buffer.active.type, terminal.modes.mouseTrackingMode) !== Boolean(programScrollRef.current)) {
@@ -3087,6 +3144,7 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       const dataDisposable = terminal.onData((data) => {
         const sessionId = sessionIdRef.current;
         if (!sessionId) return;
+        shellInputRef.current = "awaiting-output";
         if (/^\x1b(?:\[[ABHF]|O[ABHF]|\[[56]~)/.test(data)) programScrollRef.current?.request(performance.now());
         writeTuiDebugLog("xterm-data", {
           length: data.length,

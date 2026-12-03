@@ -23,7 +23,7 @@ import {
 import { formatPastedImagePath } from "./clipboardImages";
 import { uploadAttachment } from "./tauriRuntime";
 import { createClientId, isUuid } from "./ids";
-import { getTabIdForProjectFocus, openHistoryTab } from "./terminalTabFocus";
+import { getTabIdForProjectFocus, getHistoryTarget } from "./terminalTabFocus";
 import { parseTabNameCommand, readSessionName, saveSessionName, sessionNameFromTitle } from "./terminalTitle";
 import type { ServerTerminalSession, TerminalAppearanceSettings, TerminalCommandRequest } from "./types";
 
@@ -1209,18 +1209,27 @@ export function TerminalPane({
       onError("历史会话编号无效");
       return;
     }
-    const tab = {
-      ...createTerminalTab(nextTabIndexRef.current, activeProjectBinding),
-      projectId: sessionResumeRequest.projectId,
+    const activeTerminal = terminalHandlesRef.current[terminalTabs.activeTabId];
+    const target = getHistoryTarget(terminalTabs, sessionResumeRequest.projectId, historySessionId,
+      activeTerminal?.canResumeInShell() ?? false);
+    if (target.action === "focus") {
+      setTerminalTabs(current => ({ ...current, activeTabId: target.tabId }));
+      return;
+    }
+    const history = {
       historySessionId,
       automaticName: sessionResumeRequest.title || "",
       automaticNameFromHistory: true,
     };
-    if (!terminalTabs.tabs.some(item => item.projectId === tab.projectId && item.historySessionId === historySessionId)) {
-      nextTabIndexRef.current += 1;
+    if (target.action === "resume" && activeTerminal) {
+      setTerminalTabs(current => ({ ...current, tabs: current.tabs.map(tab =>
+        tab.id === target.tabId ? { ...tab, ...history } : tab) }));
+      activeTerminal.resumeInShell(historySessionId);
+      return;
     }
-    setTerminalTabs(current => openHistoryTab(current, tab));
-  }, [activeProjectId, activeProjectBinding, onError, sessionResumeRequest, terminalTabs.tabs]);
+    const tab = { ...createTerminalTab(nextTabIndexRef.current++, activeProjectBinding), ...history };
+    setTerminalTabs(current => ({ tabs: [...current.tabs, tab], activeTabId: tab.id }));
+  }, [activeProjectId, activeProjectBinding, onError, sessionResumeRequest, terminalTabs]);
 
   const clearHistorySession = useCallback((tabId: string) => {
     setTerminalTabs(current => {
