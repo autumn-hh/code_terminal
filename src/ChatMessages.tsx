@@ -222,7 +222,7 @@ const Message = memo(function Message({ item }: { item: Item }) {
       const text = user ? partsText(item.content) : item.text;
       if (!text) return null;
       return (
-        <article className={user ? "chat-question" : "chat-answer"} aria-label={user ? "你" : "Codex"}>
+        <article className={user ? "chat-question" : "chat-answer"} aria-label={user ? "你" : "助手"}>
           {user ? <div>{text}</div> : <MessageBody text={text} />}
           <footer>
             <CopyButton text={() => text} label="复制消息" />

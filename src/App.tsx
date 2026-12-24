@@ -292,7 +292,7 @@ export function App() {
   const currentProject = windowProject || activeProject;
   const showChat = !!currentProject && !terminalMode;
   const terminalBinding = showChat ? terminalProject : currentProject;
-  const target = currentProject && chatTargets[currentProject.id];
+  const target = currentProject && chatTargets[currentProject.id]?.provider === "codex" ? chatTargets[currentProject.id] : undefined;
   const chatStatus = chatStates[currentProject?.id ?? ""] ?? { busy: false, pending: false };
   const chatBlocked = "当前对话仍在运行，请先中断或等待回复完成。";
   useEffect(() => {
@@ -1990,10 +1990,13 @@ export function App() {
                   visible={selected && showChat}
                   onStatus={(status) => {
                     setChatStates((prev) => ({ ...prev, [project.id]: status }));
-                    if (status.threadId && status.threadId !== chat?.threadId) {
+                    if (status.provider !== chat?.provider || (status.threadId && status.threadId !== chat?.threadId)) {
                       setChatTargets((prev) => ({
                         ...prev,
-                        [project.id]: { projectId: project.id, serial: chat?.serial ?? 0, threadId: status.threadId },
+                        [project.id]: {
+                          ...chat, projectId: project.id, serial: chat?.serial ?? 0,
+                          provider: status.provider, threadId: status.threadId ?? chat?.threadId,
+                        },
                       }));
                     }
                   }}

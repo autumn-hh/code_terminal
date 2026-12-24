@@ -1,0 +1,227 @@
+//! Translate Local CLI print sessions into the workbench's turn stream.
+use super::{claude_cli, Response, Stream, IDLE, MAX_BYTES, MAX_SESSIONS};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+struct Chat {
+    provider: String,
+    native_id: String,
+    project: String,
+    cwd: String,
+    accessed: Instant,
+    stream: Stream,
+    turns: Vec<Value>,
+    partial: String,
+    model: String,
+    effort: String,
+    resume: bool,
+    cancel: Arc<AtomicBool>,
+}
+impl Drop for Chat {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+impl Chat {
+    fn snapshot(&self, id: &str) -> Value {
+        let mut turns = self.turns.clone();
+        if let Some(turn) = turns
+            .last_mut()
+            .filter(|_| self.stream.active_turn.is_some())
+        {
+            turn["items"][1]["text"] = json!(self.partial);
+        }
+        json!({
+            "sessionId":id, "thread":{"id":id,"turns":turns},
+            "sandbox":{"type":if self.provider == "dsh" {"readOnly"} else {"dontAsk"}},
+            "model":self.model,"effort":self.effort,"cursor":self.stream.cursor,
+            "activeTurnId":self.stream.active_turn
+        })
+    }
+    fn event(&mut self, method: &str, params: Value) {
+        let msg = json!({"method":method,"params":params});
+        let size = msg.to_string().len();
+        self.stream.push(msg, size);
+    }
+}
+fn registry() -> &'static Mutex<HashMap<String, Chat>> {
+    static SESSIONS: OnceLock<Mutex<HashMap<String, Chat>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| {
+        thread::spawn(|| loop {
+            thread::sleep(Duration::from_secs(30));
+            registry()
+                .lock()
+                .unwrap()
+                .retain(|_, chat| chat.accessed.elapsed() < IDLE);
+        });
+        Mutex::default()
+    })
+}
+pub(super) fn close_project(project: &str) {
+    registry()
+        .lock()
+        .unwrap()
+        .retain(|_, chat| chat.project != project);
+}
+
+pub(super) fn request(
+    provider: &str,
+    project: &str,
+    cwd: &str,
+    action: &str,
+    r: &Value,
+) -> Response {
+    let mut all = registry().lock().unwrap();
+    if action == "open" {
+        if !r["threadId"].is_null() {
+            return Err("CLI 会话已过期，请新建对话或在终端恢复".into());
+        }
+        if all.len() >= MAX_SESSIONS {
+            return Err("CLI 会话已达上限".into());
+        }
+        let id = Uuid::new_v4().to_string();
+        let chat = Chat {
+            provider: provider.into(),
+            native_id: id.clone(),
+            project: project.into(),
+            cwd: cwd.into(),
+            accessed: Instant::now(),
+            stream: Stream::default(),
+            turns: vec![],
+            partial: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            resume: false,
+            cancel: Arc::default(),
+        };
+        let data = chat.snapshot(&id);
+        all.insert(id, chat);
+        return Ok(data);
+    }
+    let id = r["sessionId"].as_str().ok_or("缺少会话 ID")?;
+    let chat = all
+        .get_mut(id)
+        .filter(|c| c.provider == provider && c.project == project && c.cwd == cwd)
+        .ok_or("会话已关闭或不属于该项目")?;
+    chat.accessed = Instant::now();
+    match action {
+        "snapshot" => Ok(chat.snapshot(id)),
+        "poll" => chat.stream.poll(r["after"].as_u64().unwrap_or_default()),
+        "close" => {
+            all.remove(id);
+            Ok(json!({}))
+        }
+        "interrupt" => {
+            if chat
+                .stream
+                .active_turn
+                .as_deref()
+                .is_none_or(|t| r["turnId"] != t)
+            {
+                return Err("本轮已结束".into());
+            }
+            chat.cancel.store(true, Ordering::Release);
+            Ok(json!({}))
+        }
+        "send" => {
+            if chat.stream.active_turn.is_some() {
+                return Err("请等待当前回复完成".into());
+            }
+            let text = r["text"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 512 * 1024)
+                .ok_or("消息为空或过长")?
+                .to_owned();
+            let model = r["model"].as_str().unwrap_or_default().to_owned();
+            let effort = r["effort"].as_str().unwrap_or_default().to_owned();
+            if (provider != "claude" && !model.is_empty())
+                || (provider == "dsh" && !effort.is_empty())
+                || (provider == "grok"
+                    && !matches!(effort.as_str(), "" | "low" | "medium" | "high"))
+                || !matches!(model.as_str(), "" | "sonnet" | "opus" | "haiku")
+                || !matches!(
+                    effort.as_str(),
+                    "" | "low" | "medium" | "high" | "xhigh" | "max"
+                )
+            {
+                return Err("CLI 模型或强度无效".into());
+            }
+            if chat.native_id.is_empty() {
+                return Err("未获得可恢复的会话编号，请新建对话".into());
+            }
+            let native = chat.native_id.clone();
+            let provider = provider.to_owned();
+            chat.model = model.clone();
+            chat.effort = effort.clone();
+            let turn_id = Uuid::new_v4().to_string();
+            let turn = json!({"id":turn_id,"status":"inProgress","items":[{"id":"user","type":"userMessage","content":[{"type":"text","text":text}]},{"id":"reply","type":"agentMessage","text":""}]});
+            // Retain recent UI history only. The CLI owns the complete transcript.
+            if chat.turns.len() >= 100 {
+                chat.turns.remove(0);
+            }
+            chat.turns.push(turn.clone());
+            chat.event("turn/started", json!({"threadId":id,"turn":turn}));
+            chat.cancel = Arc::default();
+            let cancel = chat.cancel.clone();
+            let resume = chat.resume;
+            let id = id.to_owned();
+            let cwd = cwd.to_owned();
+            thread::spawn(move || {
+                let result = claude_cli::run(
+                    &provider,
+                    &cwd,
+                    &native,
+                    resume,
+                    &text,
+                    &model,
+                    &effort,
+                    &cancel,
+                    |delta| {
+                        let mut all = registry().lock().unwrap();
+                        let Some(chat) = all.get_mut(&id) else { return };
+                        if chat.partial.len() + delta.len() > MAX_BYTES {
+                            cancel.store(true, Ordering::Release);
+                            return;
+                        }
+                        chat.partial.push_str(&delta);
+                        {
+                            chat.event("item/agentMessage/delta",json!({"threadId":id,"turnId":turn_id,"itemId":"reply","delta":delta}));
+                        }
+                    },
+                );
+                let mut all = registry().lock().unwrap();
+                let Some(chat) = all.get_mut(&id) else { return };
+                let reply = std::mem::take(&mut chat.partial);
+                if let Ok(native) = &result {
+                    chat.native_id = native.clone();
+                    chat.resume = true;
+                } else if !reply.is_empty() && provider != "dsh" {
+                    chat.resume = true;
+                }
+                let turn = chat.turns.last_mut().unwrap();
+                turn["items"][1]["text"] = Value::String(reply);
+                turn["status"] = if cancel.load(Ordering::Acquire) {
+                    json!("interrupted")
+                } else if let Err(error) = result {
+                    turn["error"] = json!({"message":error});
+                    json!("failed")
+                } else {
+                    json!("completed")
+                };
+                let params = json!({"threadId":id,"turn":turn});
+                chat.event("turn/completed", params);
+            });
+            Ok(json!({"turn":turn}))
+        }
+        _ => Err("不支持的 CLI 操作".into()),
+    }
+}

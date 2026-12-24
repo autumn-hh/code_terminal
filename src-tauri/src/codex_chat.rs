@@ -15,6 +15,11 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "claude_chat.rs"]
+mod claude_chat;
+#[path = "claude_cli.rs"]
+mod claude_cli;
+
 type Response = Result<Value, String>;
 const MAX_SESSIONS: usize = 12;
 const MAX_LINE: u64 = 32 << 20;
@@ -407,6 +412,7 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
 }
 
 pub(crate) fn close_project(project_id: &str) {
+    claude_chat::close_project(project_id);
     let mut registry = sessions().lock().unwrap();
     let ids: Vec<_> = registry
         .live
@@ -425,6 +431,19 @@ pub(crate) fn close_project(project_id: &str) {
 pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Response {
     let cwd = cwd.to_str().ok_or("项目路径无效")?;
     let action = request["action"].as_str().ok_or("缺少对话操作")?;
+    if action == "providers" {
+        return Ok(json!(["codex", "claude", "dsh", "grok"]
+            .into_iter()
+            .filter(|name| *name == "codex" || claude_cli::available(name))
+            .collect::<Vec<_>>()));
+    }
+    match request.get("provider").and_then(Value::as_str) {
+        Some(provider @ ("claude" | "grok" | "dsh")) => {
+            return claude_chat::request(provider, project_id, cwd, action, &request)
+        }
+        Some("codex") | None => (),
+        _ => return Err("未知的 CLI".into()),
+    }
     if action == "open" {
         return open(project_id, cwd, &request);
     }
@@ -476,10 +495,21 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Resp
                 .as_str()
                 .filter(|s| !s.trim().is_empty() && s.len() <= 512 * 1024)
                 .ok_or("消息为空或超过 512 KiB")?;
+            let effort = request.get("effort").filter(|v| !v.is_null());
+            if effort.is_some_and(|v| {
+                !v.as_str().is_some_and(|s| {
+                    !s.is_empty()
+                        && s.len() <= 32
+                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                })
+            }) {
+                return Err("推理强度无效".into());
+            }
             chat.call(
                 "turn/start",
                 json!({
                     "threadId": id,
+                    "effort":effort,
                     "input": [{"type":"text", "text":text, "text_elements":[]}],
                     "model": model(&request)?
                 }),

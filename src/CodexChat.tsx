@@ -7,7 +7,33 @@ import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./ch
 import type { Project } from "./types";
 import "./codexChat.css";
 
+const providers = { codex: "Codex", claude: "Claude Code", dsh: "DeepSeek Harness", grok: "Grok" };
+type Provider = keyof typeof providers;
+const levels: Record<string, string> = {
+  none: "关闭",
+  minimal: "最低",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "最高",
+};
+type Model = {
+  model: string;
+  hidden: boolean;
+  supportedReasoningEfforts?: { reasoningEffort: string }[];
+  defaultReasoningEffort?: string;
+};
+function preference(key: string, value?: string) {
+  try {
+    if (value !== undefined) localStorage.setItem(key, value);
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+}
 type Snapshot = {
+  effort?: string;
   sessionId: string;
   thread: { id: string; turns: Turn[] };
   model: string;
@@ -22,11 +48,13 @@ const empty: Stream = { threadId: "", turns: [], pending: [] };
 
 export interface ChatTarget {
   projectId: string;
+  provider?: Provider;
   threadId?: string;
   title?: string;
   serial: number;
 }
 export interface ChatStatus {
+  provider?: Provider;
   busy: boolean;
   threadId?: string;
   pending: boolean;
@@ -63,13 +91,47 @@ export function CodexChat({
   onFinish: () => void;
   onTerminal: (threadId: string) => void;
 }) {
-  const key = "code-terminal.chat." + project.id;
+  const base = "code-terminal.chat." + project.id;
+  const [provider, setProvider] = useState<Provider>(() => {
+    const saved = preference(base + ".provider");
+    return (
+      target?.provider ??
+      (target?.threadId || !Object.prototype.hasOwnProperty.call(providers, saved)
+        ? "codex"
+        : (saved as Provider))
+    );
+  });
+  const [installed, setInstalled] = useState<string[]>();
+  const codex = provider === "codex";
+  const name = providers[provider];
+  const key = codex ? base : base + "." + provider;
+  const [effort, setEffort] = useState(() => preference(key + ".effort"));
   const [stream, setStream] = useState<Stream>(empty);
   const [session, setSession] = useState("");
   const [draft, setDraft] = useState("");
   const [paths, setPaths] = useState<string[]>([]);
   const [model, setModel] = useState("");
-  const [models, setModels] = useState<string[]>([]);
+  const [models, setModels] = useState<Model[]>([]);
+  const selected = models.find((m) => m.model === model);
+  const options = codex
+    ? (selected?.supportedReasoningEfforts?.map((e) => e.reasoningEffort) ?? [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+      ])
+    : provider === "claude"
+      ? ["low", "medium", "high", "xhigh", "max"]
+      : provider === "grok"
+        ? ["low", "medium", "high"]
+        : [];
+  const chosen = options.includes(effort) ? effort : "";
+  const available = codex
+    ? models.map((m) => m.model)
+    : provider === "claude"
+      ? ["", "sonnet", "opus", "haiku"]
+      : [];
+  const missing = installed && !installed.includes(provider);
   const [sandbox, setSandbox] = useState("workspace-write");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -85,15 +147,26 @@ export function CodexChat({
   const locked = useRef(false);
   const current = useRef({ onFinish, onStatus });
   current.current = { onFinish, onStatus };
-  const call = <T,>(request: object) => invoke<T>("codex_chat", { projectId: project.id, request });
+  const call = <T,>(request: object) =>
+    invoke<T>("codex_chat", { projectId: project.id, request: { ...request, provider } });
+  useEffect(() => {
+    void call<string[]>({ action: "providers" })
+      .then(setInstalled)
+      .catch(() => {});
+  }, []);
   const active = stream.active;
   const prompt = stream.pending[0];
-  const threadId = stream.threadId || target?.threadId || "";
+  const threadId = stream.threadId || (codex ? target?.threadId : undefined) || "";
   const live = useRef(false);
   live.current = !!active || busy;
   useEffect(() => {
-    current.current.onStatus({ busy: !!active || busy, threadId, pending: !!prompt });
-  }, [active, busy, threadId, prompt]);
+    current.current.onStatus({
+      provider,
+      busy: !!active || busy,
+      threadId: codex ? threadId : undefined,
+      pending: !!prompt,
+    });
+  }, [active, busy, threadId, prompt, provider]);
 
   function adopt(data: Snapshot) {
     const { sessionId, thread } = data;
@@ -116,13 +189,13 @@ export function CodexChat({
       pending: data.pending ?? [],
       active: data.activeTurnId,
     });
-    setModel(data.model);
+    if (codex || data.thread.turns?.length) setModel(data.model);
     setSandbox(data.sandbox.type === "readOnly" ? "read-only" : "workspace-write");
     setOffline("");
-    void call<{ data: { model: string; hidden: boolean }[] }>({ action: "models", sessionId })
+    if (!codex) return;
+    void call<{ data: Model[] }>({ action: "models", sessionId })
       .then((result) => {
-        if (connection.current === sessionId)
-          setModels(result.data.filter((m) => !m.hidden).map((m) => m.model));
+        if (connection.current === sessionId) setModels(result.data.filter((m) => !m.hidden));
       })
       .catch(() => setModels([]));
   }
@@ -133,17 +206,28 @@ export function CodexChat({
     const saved = cached(key);
     const resume = threadId;
     const timer = window.setTimeout(async () => {
-      if (!resume && (target || !saved)) return;
+      if (!resume && (!saved || (!retry && target?.serial && !target.provider))) {
+        if (saved && !retry && target?.serial && !target.provider) {
+          remember(key);
+          void call({ action: "close", sessionId: saved.sessionId }).catch(() => {});
+        }
+        return;
+      }
       setBusy(true);
       locked.current = true;
       try {
         let data: Snapshot | undefined;
+        if (saved && resume && saved.threadId !== resume) {
+          await call({ action: "close", sessionId: saved.sessionId }).catch(() => {});
+          remember(key);
+        }
         if (saved && (!resume || saved.threadId === resume)) {
           try {
             data = await call<Snapshot>({ action: "snapshot", sessionId: saved.sessionId });
           } catch (e) {
             if (!/会话已关闭|服务已断开/.test(String(e))) throw e;
             if (gone) return;
+            if (!codex) remember(key);
             await call({ action: "close", sessionId: saved.sessionId }).catch(() => {});
           }
         }
@@ -176,18 +260,18 @@ export function CodexChat({
       gone = true;
       window.clearTimeout(timer);
     };
-  }, [retry]);
+  }, [retry, provider]);
 
   useEffect(() => {
     return () => {
       const sessionId = connection.current;
-      if (sessionId && !live.current) {
+      if (codex && sessionId && !live.current) {
         if (cached(key)?.sessionId === sessionId) remember(key);
         void call({ action: "close", sessionId }).catch(() => {});
       }
       connection.current = "";
     };
-  }, []);
+  }, [provider]);
 
   useEffect(() => {
     if (!session) return;
@@ -206,7 +290,7 @@ export function CodexChat({
           cursor.current = result.cursor;
           if (result.events.length) {
             setStream((prev) => result.events.reduce(receive, prev));
-            if (result.events.some((e) => e.method === "turn/completed")) current.current.onFinish();
+            if (codex && result.events.some((e) => e.method === "turn/completed")) current.current.onFinish();
             delay = result.events.length >= 256 ? 0 : 120;
           }
         }
@@ -256,8 +340,26 @@ export function CodexChat({
       setBusy(false);
     }
   }
+  function changeProvider(next: Provider) {
+    if (busy || active || locked.current || provider === next) return;
+    // Restore this provider on return without exposing its messages to the other CLI.
+    if (session && codex && stream.turns.length) connection.current = "";
+    preference(base + ".provider", next);
+    setProvider(next);
+    setEffort(preference((next === "codex" ? base : base + "." + next) + ".effort"));
+    setModel("");
+    setModels([]);
+    setSession("");
+    setStream(empty);
+    setOffline("");
+    setError("");
+    setSandbox("workspace-write");
+    setBelow(false);
+    setRetry((n) => n + 1);
+    following.current = true;
+  }
   function send() {
-    if (active || offline || prompt || (!draft.trim() && !paths.length)) return;
+    if (missing || active || offline || prompt || (!draft.trim() && !paths.length)) return;
     void run(async () => {
       let sessionId = session;
       if (!sessionId) {
@@ -271,6 +373,7 @@ export function CodexChat({
         sessionId,
         text,
         model: model || undefined,
+        effort: chosen || selected?.defaultReasoningEffort || undefined,
       });
       setStream((prev) => mergeTurn(prev, result.turn));
       setDraft("");
@@ -293,7 +396,7 @@ export function CodexChat({
   }
   const usage = stream.usage;
   return (
-    <section className="codex-chat" aria-label="Codex 对话" hidden={!visible}>
+    <section className="codex-chat" aria-label={name + " 对话"} hidden={!visible}>
       <div
         ref={log}
         className="chat-log"
@@ -306,14 +409,14 @@ export function CodexChat({
         <div className="chat-column">
           {!stream.turns.length && !offline && (
             <div className="chat-empty">
-              <h2>{busy ? "正在连接 Codex…" : target?.title || "今天想做什么？"}</h2>
+              <h2>{busy ? "正在连接 " + name + "…" : (codex && target?.title) || "今天想做什么？"}</h2>
               <span title={project.path}>{project.name}</span>
             </div>
           )}
           <ChatMessages turns={stream.turns} />
           {active && (
             <p role="status" className="chat-progress">
-              {prompt ? "等待确认" : "Codex 正在处理…"}
+              {prompt ? "等待确认" : name + " 正在处理…"}
             </p>
           )}
         </div>
@@ -338,7 +441,7 @@ export function CodexChat({
                 重新连接
               </button>
             )}
-            {threadId && !active && (
+            {codex && threadId && !active && (
               <button disabled={busy} onClick={() => onTerminal(threadId)}>
                 在终端打开
               </button>
@@ -390,7 +493,7 @@ export function CodexChat({
           <textarea
             ref={input}
             rows={2}
-            aria-label="发送给 Codex"
+            aria-label={"发送给 " + name}
             placeholder="发送消息或描述任务"
             value={draft}
             readOnly={busy}
@@ -427,18 +530,36 @@ export function CodexChat({
             >
               <Paperclip size={17} />
             </button>
-            <ShieldCheck size={15} />
             <select
-              aria-label="对话权限"
-              value={sandbox}
-              disabled={!!session || busy}
-              title="会话开始后权限固定，额外操作需审批"
-              onChange={(e) => setSandbox(e.target.value)}
+              aria-label="连接本机 CLI"
+              title="选择工作台主机上的 CLI，各自保留独立对话"
+              value={provider}
+              disabled={busy || !!active}
+              onChange={(e) => changeProvider(e.target.value as Provider)}
             >
-              <option value="workspace-write">工作区写入</option>
-              <option value="read-only">只读</option>
+              {Object.entries(providers).map(([id, label]) => (
+                <option key={id} value={id} disabled={!!installed && !installed.includes(id)}>
+                  {label}
+                  {installed && !installed.includes(id) ? "（未安装）" : ""}
+                </option>
+              ))}
             </select>
-            {!session && !threadId ? (
+            {codex && (
+              <>
+                <ShieldCheck size={15} />
+                <select
+                  aria-label="对话权限"
+                  value={sandbox}
+                  disabled={!!session || busy}
+                  title="会话开始后权限固定，额外操作需审批"
+                  onChange={(e) => setSandbox(e.target.value)}
+                >
+                  <option value="workspace-write">工作区写入</option>
+                  <option value="read-only">只读</option>
+                </select>
+              </>
+            )}
+            {codex && !session && !threadId ? (
               <button
                 className="chat-model"
                 disabled={busy || !!offline}
@@ -455,18 +576,35 @@ export function CodexChat({
               <select
                 className="chat-model"
                 aria-label="模型"
-                title={model || "使用 Codex 默认模型"}
+                title={model || "使用 " + name + " 默认模型"}
                 value={model}
-                disabled={busy || !!active || !models.length}
+                disabled={busy || !!active || !available.length}
                 onChange={(e) => setModel(e.target.value)}
               >
-                {[...new Set([model, ...models])].map((name) => (
+                {[...new Set([model, ...available])].map((name) => (
                   <option key={name} value={name}>
                     {name || "默认模型"}
                   </option>
                 ))}
               </select>
             )}
+            <select
+              aria-label="推理强度"
+              title="推理强度"
+              disabled={busy || !!active || !options.length}
+              value={chosen}
+              onChange={(e) => {
+                setEffort(e.target.value);
+                preference(key + ".effort", e.target.value);
+              }}
+            >
+              <option value="">强度 · {options.length ? "默认" : "跟随配置"}</option>
+              {options.map((level) => (
+                <option key={level} value={level}>
+                  强度 · {levels[level] ?? level}
+                </option>
+              ))}
+            </select>
             {active ? (
               <button
                 className="chat-primary"
@@ -484,7 +622,7 @@ export function CodexChat({
             ) : (
               <button
                 className="chat-primary"
-                disabled={!!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
+                disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
                 onClick={send}
                 aria-label="发送"
               >
@@ -494,7 +632,14 @@ export function CodexChat({
           </div>
         </div>
         <div className="chat-meta">
-          {usage ? (
+          {missing ? (
+            "工作台主机未找到 " + name
+          ) : !codex ? (
+            name +
+            (provider === "dsh"
+              ? " · 只读 · 使用主机配置"
+              : " · 使用主机登录与配置 · 需要交互授权时请使用终端")
+          ) : usage ? (
             <>
               用量 {usage.total.totalTokens.toLocaleString()} tok · 上下文{" "}
               {usage.last.totalTokens.toLocaleString()}

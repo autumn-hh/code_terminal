@@ -20,16 +20,65 @@ with tempfile.TemporaryDirectory() as tmp:
         CODEX_HOME=str(d / "cli"),
     )
     (d / "cli").mkdir()
+    # Fixed local fixtures shadow external CLIs and never contact a provider.
+    import sys
+
+    fake = d / "fake.py"
+    fake.write_text(
+        r"""
+import json, sys
+from pathlib import Path
+name, *args = sys.argv[1:]
+text = sys.stdin.read()
+assert text in ("first", "second")
+state = Path(name + ".session")
+if name == "dsh":
+    sid = "session-00000000-0000-4000-8000-000000000001"
+    assert args[:2] == ["headless", "--json"] and args[-1] == "-"
+    assert "read-only" in args and "--effort" not in args
+    if text == "second":
+        assert args[args.index("--session-id") + 1] == sid
+    print(json.dumps(dict(type="final", sessionId=sid, reason=dict(kind="completed"), text=text)))
+else:
+    assert "dontAsk" in args
+    flag = "--effort" if name == "claude" else "--reasoning-effort"
+    assert args[args.index(flag) + 1] == "high"
+    if name == "claude":
+        assert args[args.index("--model") + 1] == "sonnet"
+    if text == "first":
+        state.write_text(args[args.index("--session-id") + 1])
+    else:
+        assert args[args.index("--resume") + 1] == state.read_text()
+    print(json.dumps(dict(type="stream_event", event=dict(delta=dict(type="text_delta", text=text)))))
+    print(json.dumps(dict(type="result", subtype="success", result=text)))
+""",
+        encoding="utf8",
+    )
+    providers = ("claude", "grok", "dsh")
+    for provider in providers:
+        shim = d / (provider + (".cmd" if os.name == "nt" else ""))
+        command = f'"{sys.executable}" "{fake}" {provider} '
+        shim.write_text(
+            ("@echo off\n" + command + "%*")
+            if os.name == "nt"
+            else ("#!/bin/sh\nexec " + command + '"$@"'),
+            encoding="utf8",
+        )
+        shim.chmod(0o700)
+    env["PATH"] = str(d) + os.pathsep + env["PATH"]
     import http.server, threading
 
     slow = threading.Event()
+    efforts = []
 
     class Backend(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def do_POST(self):
-            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if body and not self.headers.get("Content-Encoding"):
+                efforts.append(json.loads(body).get("reasoning", {}).get("effort"))
             print("local model request", self.path)
             if slow.is_set():
                 time.sleep(5)
@@ -143,6 +192,28 @@ wire_api = "responses"
             == "blocked"
         )
         print("auth ok")
+        assert set(chat("providers")) == {"codex", *providers}
+        for provider in providers:
+            sid = chat("open", provider=provider)["sessionId"]
+            opts = {"provider": provider, "sessionId": sid}
+            for message in ("first", "second"):
+                chat(
+                    "send",
+                    **opts,
+                    text=message,
+                    model="sonnet" if provider == "claude" else None,
+                    effort="high" if provider != "dsh" else None,
+                )
+                for _ in range(100):
+                    snap = chat("snapshot", **opts)
+                    if not snap["activeTurnId"]:
+                        break
+                    time.sleep(0.08)
+                turn = snap["thread"]["turns"][-1]
+                assert turn["status"] == "completed", turn
+                assert turn["items"][-1]["text"] == message
+            chat("close", **opts)
+            print(provider, "fixture: two turns ok")
         data = chat("open", sandbox="read-only")
         sid = data["sessionId"]
         tid = data["thread"]["id"]
@@ -154,7 +225,7 @@ wire_api = "responses"
             assert chat("poll", after=0, sessionId=sid)["cursor"] >= 0
             print("poll ok")
             assert data["modelProvider"] == "localtest"
-            chat("send", sessionId=sid, text="test offline")
+            chat("send", sessionId=sid, text="test offline", effort="high")
             events = []
             cursor = 0
             for _ in range(75):
@@ -180,7 +251,8 @@ wire_api = "responses"
                 == "hello test"
             )
             assert chat("snapshot", sessionId=sid)["thread"]["id"] == tid
-            print("snapshot ok")
+            assert "high" in efforts, efforts
+            print("snapshot and effort ok")
         finally:
             chat("close", sessionId=sid)
             print("close ok")
