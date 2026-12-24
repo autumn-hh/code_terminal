@@ -407,7 +407,7 @@ export function CodexChat({
     });
   }
   function send() {
-    if (missing || active || offline || prompt || (!draft.trim() && !paths.length)) return;
+    if (missing || (active && !codex) || offline || prompt || (!draft.trim() && !paths.length)) return;
     void run(async () => {
       let sessionId = session;
       if (!sessionId) {
@@ -416,14 +416,18 @@ export function CodexChat({
         sessionId = data.sessionId;
       }
       const text = [draft, ...paths].filter(Boolean).join("\n");
-      const result = await call<{ turn: Turn }>({
-        action: "send",
-        sessionId,
-        text,
-        model: model || undefined,
-        effort: chosen || selected?.defaultReasoningEffort || undefined,
-      });
-      setStream((prev) => mergeTurn(prev, result.turn));
+      if (active) {
+        await call({ action: "steer", sessionId, text, turnId: active });
+      } else {
+        const result = await call<{ turn: Turn }>({
+          action: "send",
+          sessionId,
+          text,
+          model: model || undefined,
+          effort: chosen || selected?.defaultReasoningEffort || undefined,
+        });
+        setStream((prev) => mergeTurn(prev, result.turn));
+      }
       setDraft("");
       setPaths([]);
       bottom();
@@ -546,7 +550,7 @@ export function CodexChat({
             ref={input}
             rows={2}
             aria-label={"发送给 " + name}
-            placeholder="发送消息或描述任务"
+            placeholder={active && codex ? "追加指令，按 Enter 插入当前任务" : "发送消息或描述任务"}
             value={draft}
             readOnly={busy}
             onChange={(e) => setDraft(e.target.value)}
@@ -659,8 +663,8 @@ export function CodexChat({
                 choices={[
                   ...(desktop ? [
                     { value: "inherit", label: "跟随本机", detail: "使用 Codex 本机配置", icon: <Shield size={16} /> },
-                    { value: "danger-full-access", label: "完全访问 · YOLO", detail: "关闭沙箱，命令无需审批", icon: <Zap size={16} /> },
                   ] : []),
+                  { value: "danger-full-access", label: "完全访问 · YOLO", detail: "允许在工作台主机上免审批执行命令", icon: <Zap size={16} /> },
                   {
                     value: "workspace-write",
                     label: "工作区写入",
@@ -676,6 +680,17 @@ export function CodexChat({
                 ]}
                 onChange={changePermission}
               />
+            )}
+            {active && codex && (
+              <button
+                type="button"
+                disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
+                title="强制插入当前任务（Enter）"
+                aria-label="强制插入消息"
+                onClick={send}
+              >
+                <Zap size={16} /> 插入
+              </button>
             )}
             {active ? (
               <button

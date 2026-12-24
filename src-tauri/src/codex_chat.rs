@@ -549,15 +549,25 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Resp
             chat.call("config/mcpServer/reload", Value::Null)
         }
         "models" => chat.call("model/list", json!({"limit":100})),
-        "send" => {
+        "send" | "steer" => {
             let _guard = chat.sending.try_lock().map_err(|_| "消息发送中")?;
-            if chat.stream.lock().unwrap().active_turn.is_some() {
-                return Err("请等待当前回复完成".into());
-            }
             let text = request["text"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty() && s.len() <= 512 * 1024)
                 .ok_or("消息为空或超过 512 KiB")?;
+            let active = chat.stream.lock().unwrap().active_turn.clone();
+            if action == "steer" {
+                let turn = request["turnId"].as_str()
+                    .filter(|turn| Some(*turn) == active.as_deref())
+                    .ok_or("当前任务已结束或切换，请确认后重新发送")?;
+                return chat.call("turn/steer", json!({
+                    "threadId":id, "expectedTurnId":turn,
+                    "input":[{"type":"text", "text":text, "text_elements":[]}]
+                }));
+            }
+            if active.is_some() {
+                return Err("请等待当前回复完成".into());
+            }
             let effort = request.get("effort").filter(|v| !v.is_null());
             if effort.is_some_and(|v| {
                 !v.as_str().is_some_and(|s| {

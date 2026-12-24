@@ -885,8 +885,8 @@ async fn codex_chat(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     authorize(&state.config, &headers, query.token.as_deref())?;
     let CodexChatRequest { project_id, request } = payload;
-    if matches!(request["sandbox"].as_str(), Some("inherit" | "danger-full-access")) {
-        return Err(ApiError::bad_request("网页端仅支持工作区写入或只读权限".to_string()));
+    if request["sandbox"] == "inherit" {
+        return Err(ApiError::bad_request("网页端请直接选择权限模式".to_string()));
     }
     let path = codex_project_path(&state, &project_id)?;
     tokio::task::spawn_blocking(move || {
