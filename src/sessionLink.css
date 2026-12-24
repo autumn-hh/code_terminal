@@ -31,28 +31,30 @@
   align-items: safe center;
   justify-items: center;
   padding: 16px;
-  color: #f1eee8;
-  background: #1c1c1a;
+  color-scheme: light dark;
+  color: light-dark(#1d2129, #edf0f5);
+  background: light-dark(#f8f9fa, #191a1d);
 }
 .session-link-panel {
   width: min(100%, 32rem);
   min-width: 0;
   padding: clamp(16px, 5vw, 30px);
-  background: #292825;
-  border: 1px solid #494740;
-  border-radius: 12px;
+  background: light-dark(#fff, #212327);
+  border: 1px solid light-dark(#e6e8ec, #34373e);
+  border-radius: 18px;
+  box-shadow: 0 8px 32px #1018280d;
   overflow-wrap: anywhere;
 }
 .session-link-panel h1 { margin: 12px 0; font-size: 1.35rem; }
 .session-link-panel p { margin: 8px 0; }
-.session-link-panel small { display: block; color: #c1beb7; }
+.session-link-panel small { display: block; color: light-dark(#636b78, #a6adba); }
 .session-link-panel button {
   margin-top: 16px;
   padding: 0 16px;
   min-height: 44px;
-  border-radius: 6px;
-  background: #e1e5e9;
-  color: #1b2329;
+  border-radius: 10px;
+  background: #3265df;
+  color: white;
   cursor: pointer;
 }
 @media (pointer: coarse) {

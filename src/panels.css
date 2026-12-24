@@ -1,0 +1,116 @@
+/* Shared surfaces for workspace settings, background sessions and directory selection. */
+.settings-popover,
+.project-picker-panel {
+  --panel-soft: color-mix(in srgb, var(--terminal-fg) 5%, var(--terminal-bg));
+  --panel-hover: color-mix(in srgb, var(--terminal-fg) 8%, var(--terminal-bg));
+  background: var(--terminal-bg);
+  border-color: var(--terminal-border);
+  box-shadow: 0 2px 6px #10182809, 0 12px 36px #1018281c;
+}
+
+.settings-popover {
+  border-radius: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--terminal-border) transparent;
+}
+
+.settings-popover-header strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.settings-section-title,
+.project-picker-header h2 {
+  font-weight: 600;
+}
+
+.settings-section-title svg {
+  color: var(--terminal-accent);
+}
+
+.settings-row-label,
+.appearance-label,
+.project-picker-kicker {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.settings-popover :is(.settings-segments, .theme-segments, .value-stepper, .settings-background-list) {
+  background: var(--panel-soft);
+  border-radius: 10px;
+}
+
+.settings-segments button.active,
+.settings-popover .theme-choice.active {
+  color: var(--terminal-accent);
+  background: var(--terminal-bg);
+  box-shadow: inset 0 0 0 1px var(--terminal-border), 0 1px 3px #10182810;
+}
+
+.settings-popover .theme-swatch {
+  border-radius: 50%;
+}
+
+.settings-command-grid button:not(:disabled),
+.project-picker-button,
+.project-picker-secondary {
+  background: var(--panel-soft);
+  color: var(--terminal-fg);
+  border-color: transparent;
+  font-weight: 500;
+  border-radius: 8px;
+}
+
+.settings-command-grid button:not(.danger):enabled:hover,
+.project-picker-button:enabled:hover,
+.project-picker-secondary:enabled:hover,
+.project-picker-entry:enabled:hover {
+  background: var(--panel-hover);
+}
+
+.settings-command-grid button.danger:enabled:hover {
+  background: #b42335;
+  color: white;
+}
+
+.project-picker-shell {
+  background: #10182852;
+}
+
+.project-picker-icon-button,
+.project-picker-entry {
+  background: transparent;
+  border-color: transparent;
+}
+
+.project-picker-entry strong {
+  font-weight: 500;
+}
+
+.project-picker-panel input {
+  background: var(--panel-soft);
+  border-color: transparent;
+  border-radius: 10px;
+}
+
+.project-picker-primary,
+.project-picker-primary:disabled:hover {
+  background: #3265df;
+  border-color: transparent;
+  color: white;
+  font-weight: 600;
+}
+
+.project-picker-primary:enabled:hover {
+  background: #2452c5;
+}
+
+@media (min-width: 721px) {
+  .project-picker-panel {
+    border-radius: 18px;
+  }
+
+  .settings-popover {
+    padding: 16px;
+  }
+}

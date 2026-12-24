@@ -1,0 +1,93 @@
+.terminal-composer-area {
+  --composer-shadow: 0 3px 20px rgb(0 0 0 / 7%);
+  --composer-fill: color-mix(in srgb, var(--terminal-bg) 85%, var(--terminal-panel));
+  width: min(100%, 980px);
+  justify-self: center;
+}
+
+.terminal-composer-toggle,
+.terminal-attachment-button,
+.terminal-draft-attachment,
+.terminal-composer-keys button {
+  border-radius: 10px;
+}
+
+.terminal-composer-toggle {
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.terminal-composer {
+  background: var(--composer-fill);
+  border-radius: 22px;
+  box-shadow: var(--composer-shadow);
+}
+
+.terminal-composer-input {
+  min-width: 0;
+  font-family: inherit;
+  font-weight: 400;
+}
+
+.terminal-composer-send {
+  border: 0;
+  border-radius: 50%;
+  color: white;
+  background: #386af0;
+}
+
+.terminal-composer-send svg {
+  width: 19px;
+  height: 19px;
+  stroke-width: 2.3;
+}
+
+.terminal-composer-send:enabled:hover {
+  background: #2455d7;
+  filter: none;
+}
+
+/* Keep the existing compact layout for touch controls and short windows. */
+@media (pointer: fine) and (min-width: 721px) and (min-height: 761px) {
+  .terminal-composer-area.expanded {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    width: min(calc(100% - 40px), 940px);
+    margin: 8px 0 16px;
+    border: 1px solid var(--terminal-border);
+    border-radius: 22px;
+    background: var(--composer-fill);
+    box-shadow: var(--composer-shadow);
+  }
+
+  .terminal-composer-area.expanded:focus-within {
+    border-color: color-mix(in srgb, var(--terminal-accent) 50%, var(--terminal-border));
+  }
+
+  .terminal-composer-area.expanded .terminal-composer-heading {
+    order: 1;
+    margin: 0 52px 8px 10px;
+  }
+
+  .terminal-composer-area.expanded .terminal-composer-toggle {
+    flex: 0 1 auto;
+    gap: 6px;
+  }
+
+  .terminal-composer-area.expanded .terminal-composer {
+    grid-template-columns: minmax(0, 1fr);
+    margin: 0;
+    padding: 4px 6px 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .terminal-composer-send {
+    position: absolute;
+    right: 10px;
+    bottom: 9px;
+    margin: 0;
+  }
+}

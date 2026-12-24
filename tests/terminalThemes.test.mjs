@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  getTerminalChrome,
+  getXtermTheme,
   getTerminalPalette,
   normalizeTerminalAppearance,
   terminalThemePresets,
 } from "../.test-dist/terminalThemes.js";
+
+test("new workspaces use daylight and saved dark workspaces stay dark", () => {
+  for (const preset of ["daylight", "workbench"]) {
+    const appearance = normalizeTerminalAppearance(preset === "daylight" ? undefined : { preset });
+    assert.equal(appearance.preset, preset);
+    const chrome = getTerminalChrome(appearance);
+    const terminal = getXtermTheme(appearance);
+    assert.equal(chrome.background, terminal.background);
+    assert.equal(chrome.accent, terminal.cursor);
+    assert.notEqual(chrome.sidebar, chrome.background);
+  }
+});
 
 test("stored built-in themes adopt the current palette", () => {
   const appearance = normalizeTerminalAppearance({

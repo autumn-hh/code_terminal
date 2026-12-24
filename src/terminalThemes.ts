@@ -47,13 +47,13 @@ const fallbackTerminalPreset: BuiltInTerminalThemePreset = "workbench";
 export const terminalThemePresets: Record<BuiltInTerminalThemePreset, TerminalThemePalette> = {
   workbench: {
     label: "深色",
-    background: "#1b1b19",
-    foreground: "#f2f0ea",
-    cursor: "#f26b38",
-    selectionBackground: "#493024",
-    panel: "#242421",
-    border: "#383834",
-    muted: "#aaa79f",
+    background: "#191a1d",
+    foreground: "#edf0f5",
+    cursor: "#88aaff",
+    selectionBackground: "#304673",
+    panel: "#212327",
+    border: "#34373e",
+    muted: "#a6adba",
     black: "#343330",
     red: "#f2777a",
     green: "#91c58b",
@@ -62,7 +62,7 @@ export const terminalThemePresets: Record<BuiltInTerminalThemePreset, TerminalTh
     magenta: "#c4a1c7",
     cyan: "#88c4c0",
     white: "#e7e3dc",
-    brightBlack: "#77736b",
+    brightBlack: "#9199a8",
     brightRed: "#ff9898",
     brightGreen: "#b4e1a4",
     brightYellow: "#f5d99a",
@@ -73,13 +73,13 @@ export const terminalThemePresets: Record<BuiltInTerminalThemePreset, TerminalTh
   },
   daylight: {
     label: "浅色",
-    background: "#fbfbfa",
-    foreground: "#242421",
-    cursor: "#d85f2b",
-    selectionBackground: "#e5e5e1",
-    panel: "#f1f1ee",
-    border: "#ddddda",
-    muted: "#706f69",
+    background: "#ffffff",
+    foreground: "#1d2129",
+    cursor: "#3565e6",
+    selectionBackground: "#dbe7ff",
+    panel: "#f8f9fa",
+    border: "#e6e8ec",
+    muted: "#636b78",
     black: "#30302d",
     red: "#b42318",
     green: "#237a57",
@@ -88,7 +88,7 @@ export const terminalThemePresets: Record<BuiltInTerminalThemePreset, TerminalTh
     magenta: "#7d4e92",
     cyan: "#166f7d",
     white: "#d8d8d3",
-    brightBlack: "#77766f",
+    brightBlack: "#707986",
     brightRed: "#d13b2f",
     brightGreen: "#2f8f68",
     brightYellow: "#ad7500",
@@ -282,12 +282,12 @@ export const terminalThemePresets: Record<BuiltInTerminalThemePreset, TerminalTh
 };
 
 export const defaultTerminalAppearance: TerminalAppearanceSettings = {
-  preset: fallbackTerminalPreset,
+  preset: "daylight",
   fontSize: 14,
   lineHeight: 1.34,
-  background: terminalThemePresets.workbench.background,
-  foreground: terminalThemePresets.workbench.foreground,
-  cursor: terminalThemePresets.workbench.cursor,
+  background: terminalThemePresets.daylight.background,
+  foreground: terminalThemePresets.daylight.foreground,
+  cursor: terminalThemePresets.daylight.cursor,
 };
 
 export function clampTerminalFontSize(value: number) {
@@ -390,13 +390,11 @@ export function getTerminalChrome(appearance: TerminalAppearanceSettings) {
     border,
     muted,
     accent: palette.cursor,
-    sidebar: isLight
-      ? "#f0f0ed"
-      : isCustom
-        ? `color-mix(in srgb, ${palette.background} 94%, ${palette.foreground} 4%)`
-        : palette.panel,
+    sidebar: isCustom
+      ? `color-mix(in srgb, ${palette.background} 94%, ${palette.foreground} 4%)`
+      : palette.panel,
     sidebarStrong: isLight
-      ? "#e4e4e0"
+      ? "#ebeef2"
       : isCustom
         ? `color-mix(in srgb, ${palette.background} 86%, ${palette.foreground} 7%)`
         : palette.background,

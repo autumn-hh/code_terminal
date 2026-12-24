@@ -1451,8 +1451,21 @@ export function App() {
             </div>
           </div>
 
+          <button
+            type="button"
+            className="sidebar-new-terminal"
+            disabled={!isStateLoaded}
+            onClick={() => {
+              setMobileProjectsOpen(false);
+              requestTerminalControl("new-tab", true);
+            }}
+          >
+            <Plus size={16} aria-hidden="true" />
+            新建终端
+          </button>
+
           <div className="sidebar-section-heading">
-            <span>项目</span>
+            <span>工作区</span>
             <small>{state.projects.length}</small>
           </div>
 

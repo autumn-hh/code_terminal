@@ -3,7 +3,7 @@ import {
   ChevronUp,
   Plus,
   Paperclip,
-  SendHorizontal,
+  ArrowUp,
   Terminal,
   X,
 } from "lucide-react";
@@ -52,7 +52,7 @@ export interface CodexSessionResumeRequest {
 }
 
 export type TerminalDisplayMode = "tabs" | "tiles";
-export type TerminalPaneControlAction = "show-tabs" | "show-tiles" | "interrupt" | "restart" | "stop" | "toggle-background";
+export type TerminalPaneControlAction = "new-tab" | "show-tabs" | "show-tiles" | "interrupt" | "restart" | "stop" | "toggle-background";
 
 export interface TerminalPaneControlRequest {
   id: number;
@@ -505,7 +505,7 @@ export function TerminalPane({
     if (!composerInputValue.trim() && !uploadControllerRef.current) setUploadStatus('');
   }, [composerInputValue]);
   useEffect(() => () => uploadControllerRef.current?.abort(), []);
-  const [isComposerExpanded, setIsComposerExpanded] = useState(() => window.matchMedia("(pointer: coarse)").matches);
+  const [isComposerExpanded, setIsComposerExpanded] = useState(true);
   const renderColumnWeights = useMemo(
     () => normalizeGridWeights(columnWeights, activeLayout.columns),
     [activeLayout.columns, columnWeights],
@@ -1121,6 +1121,9 @@ export function TerminalPane({
 
     lastControlRequestIdRef.current = controlRequest.id;
     switch (controlRequest.action) {
+      case "new-tab":
+        addTerminalTab();
+        break;
       case "toggle-background":
         void terminalHandlesRef.current[terminalTabs.activeTabId]?.setBackground(!activeRuntime?.session?.keepAlive);
         break;
@@ -1656,7 +1659,7 @@ export function TerminalPane({
             onPointerDown={(event) => event.preventDefault()}
             type="submit"
           >
-            <SendHorizontal size={16} />
+            <ArrowUp size={18} />
           </button>
           <div className="terminal-composer-keys" role="group" aria-label="终端快捷键">
             <button type="button" className="terminal-keyboard-attachment"
