@@ -332,6 +332,29 @@ fn open_project_window(
     Ok(())
 }
 
+fn external_web_url(raw: &str) -> Result<tauri::Url, String> {
+    let url = tauri::Url::parse(raw).map_err(|_| "无效的网址")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("仅支持 HTTP 和 HTTPS 网页".into());
+    }
+    Ok(url)
+}
+
+#[test]
+fn external_web_url_only_accepts_web_links() {
+    for link in ["https://example.com/?a=1&b=2#buy", "http://localhost:8080/"] {
+        assert_eq!(external_web_url(link).unwrap().as_str(), link);
+    }
+    for link in ["javascript:alert(1)", "file:///test", "data:,test", "https://", "relative"] {
+        assert!(external_web_url(link).is_err());
+    }
+}
+
+#[tauri::command]
+fn open_external_web_url(url: String) -> Result<(), String> {
+    webbrowser::open(external_web_url(&url)?.as_str()).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn open_project_folder(store: State<'_, StateStore>, project_id: String) -> Result<(), String> {
     let path = {
@@ -675,6 +698,7 @@ pub fn run() {
             remove_project,
             open_project_window,
             open_project_folder,
+            open_external_web_url,
             list_codex_sessions,
             codex_chat,
             terminal_start,

@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Brain, Check, ChevronRight, Copy, FileCode, ListChecks, Terminal, Wrench, X } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { copyTerminalText } from "./terminalClipboard";
@@ -97,7 +98,18 @@ const markdownComponents: Components = {
   img: ({ alt }) => <span>〔图片{alt ? " · " + alt : ""}〕</span>,
   a: ({ href, children }) =>
     href && /^https?:\/\//i.test(href) ? (
-      <a href={href} rel="noopener noreferrer" target="_blank">
+      <a
+        href={href}
+        rel="noopener noreferrer"
+        target="_blank"
+        onClick={(event) => {
+          if (!isTauri() || event.defaultPrevented) return;
+          event.preventDefault();
+          void invoke("open_external_web_url", { url: event.currentTarget.href }).catch(() => {
+            window.alert("无法打开默认浏览器，请右键复制链接后在浏览器中打开。");
+          });
+        }}
+      >
         {children}
       </a>
     ) : (
