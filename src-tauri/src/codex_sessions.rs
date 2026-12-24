@@ -38,7 +38,7 @@ impl Drop for HistoryQueryPermit {
 
 // Own only this short-lived app-server invocation, never the user's shared
 // Codex daemon. Keeping the child unreaped until cleanup also pins its PID.
-struct HistoryProcess(Child);
+pub(crate) struct HistoryProcess(pub(crate) Child);
 
 impl Drop for HistoryProcess {
     fn drop(&mut self) {
@@ -59,13 +59,13 @@ impl Drop for HistoryProcess {
 }
 
 #[cfg(unix)]
-fn configure_history_process(command: &mut Command) {
+pub(crate) fn configure_history_process(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
 }
 
 #[cfg(windows)]
-fn configure_history_process(command: &mut Command) {
+pub(crate) fn configure_history_process(command: &mut Command) {
     use std::os::windows::process::CommandExt;
     command.creation_flags(0x08000000);
 }
@@ -341,7 +341,7 @@ fn query_codex_sessions(
     result
 }
 
-fn same_workspace(requested: &str, actual: &str) -> bool {
+pub(crate) fn same_workspace(requested: &str, actual: &str) -> bool {
     let (Ok(requested), Ok(actual)) = (std::fs::canonicalize(requested), std::fs::canonicalize(actual)) else {
         return false;
     };
@@ -399,7 +399,7 @@ fn normalize_title(value: &str) -> String {
 }
 
 #[cfg(windows)]
-fn codex_app_server_command() -> Command {
+pub(crate) fn codex_app_server_command() -> Command {
     use std::os::windows::process::CommandExt;
 
     let mut command = Command::new("cmd.exe");
@@ -410,7 +410,7 @@ fn codex_app_server_command() -> Command {
 }
 
 #[cfg(not(windows))]
-fn codex_app_server_command() -> Command {
+pub(crate) fn codex_app_server_command() -> Command {
     let mut command = Command::new("codex");
     command.args(["app-server", "--stdio"]);
     command

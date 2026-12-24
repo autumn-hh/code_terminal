@@ -24,7 +24,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { ChatStatus, ChatTarget } from "./CodexChat";
 import { CodexSessionCache, codexSessionProjectKey } from "./codexSessionCache";
 import { CopySessionLink, readSessionLink, SessionLinkPreview } from "./SessionLink";
 import {
@@ -68,6 +69,7 @@ import type {
 } from "./types";
 import type { CSSProperties } from "react";
 
+const CodexChat = lazy(() => import("./CodexChat").then(module => ({ default: module.CodexChat })));
 const emptyState: WorkbenchState = {
   projects: [],
   activeProjectId: null,
@@ -205,6 +207,11 @@ export function App() {
     sessionLink && sessionLink !== "invalid" ? sessionLink.projectId : getWindowProjectId());
   const [state, setState] = useState<WorkbenchState>(emptyState);
   const [isStateLoaded, setIsStateLoaded] = useState(false);
+  const [terminalMode, setTerminalMode] = useState(false);
+  const [terminalMounted, setTerminalMounted] = useState(false);
+  const [terminalProject, setTerminalProject] = useState<WorkbenchState["projects"][number] | null>(null);
+  const [chatTargets, setChatTargets] = useState<Record<string, ChatTarget>>({});
+  const [chatStates, setChatStates] = useState<Record<string, ChatStatus>>({});
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backgroundMenuOpen, setBackgroundMenuOpen] = useState(false);
@@ -283,6 +290,20 @@ export function App() {
     [state.projects, windowProjectId],
   );
   const currentProject = windowProject || activeProject;
+  const showChat = !!currentProject && !terminalMode;
+  const terminalBinding = showChat ? terminalProject : currentProject;
+  const target = currentProject && chatTargets[currentProject.id];
+  const chatStatus = chatStates[currentProject?.id ?? ""] ?? { busy: false, pending: false };
+  const chatBlocked = "当前对话仍在运行，请先中断或等待回复完成。";
+  useEffect(() => {
+    if (!chatStatus.busy) setError((error) => error === chatBlocked ? null : error);
+  }, [chatStatus.busy, currentProject?.id]);
+  useEffect(() => {
+    if (isStateLoaded && !showChat) {
+      setTerminalMounted(true);
+      setTerminalProject(currentProject);
+    }
+  }, [isStateLoaded, showChat, currentProject]);
   const windowChromeTitle = appWindowTitle;
   const windowChromeSubtitle = appWindowSubtitle;
   const windowChromeTooltip = currentProject?.name
@@ -438,7 +459,7 @@ export function App() {
         const unzoomed = !visualViewport || Math.abs(visualViewport.scale - 1) < 0.05;
         if (unzoomed) expandedHeight = Math.max(expandedHeight, window.innerHeight, height);
         const active = document.activeElement;
-        const terminalFocused = !!active?.closest(".terminal-pane")
+        const terminalFocused = !!active?.closest(".terminal-pane, .codex-chat")
           || (active === document.body && root.classList.contains("touch-keyboard-open"));
         root.classList.toggle("touch-keyboard-open", touchViewport.matches && unzoomed
           && terminalFocused && expandedHeight - height > Math.max(120, expandedHeight * 0.2));
@@ -634,6 +655,7 @@ export function App() {
       setWindowProjectId(updated.activeProjectId);
     }
     setState(windowProjectId ? applyWindowProject(updated, updated.activeProjectId) : updated);
+    if (!currentProject) setTerminalMode(false);
     setMobileProjectsOpen(false);
     setProjectPickerOpen(false);
   }
@@ -750,7 +772,39 @@ export function App() {
     await setActive(projectId);
   }
 
-  async function resumeCodexSession(projectId: string, sessionId: string, title: string) {
+  function openChat(projectId: string, threadId?: string, title?: string) {
+    const status = chatStates[projectId];
+    if (status?.busy && (!threadId || threadId !== status.threadId)) {
+      setError(chatBlocked);
+      setTerminalMode(false);
+      return;
+    }
+    setError(null);
+    setTerminalMode(false);
+    setMobileProjectsOpen(false);
+    setSettingsOpen(false);
+    setBackgroundMenuOpen(false);
+    if (threadId && threadId === status?.threadId) return;
+    setChatTargets((prev) => ({
+      ...prev,
+      [projectId]: { projectId, threadId, title, serial: (prev[projectId]?.serial ?? 0) + 1 },
+    }));
+    setChatStates((prev) => ({ ...prev, [projectId]: { busy: false, pending: false, threadId } }));
+  }
+
+  async function resumeCodexSession(projectId: string, sessionId: string, title: string, inTerminal = false) {
+    if (inTerminal && sessionId === chatStates[projectId]?.threadId && chatStates[projectId].busy) {
+      setError("该对话正在运行，请在对话中继续。");
+      setTerminalMode(false);
+      setMobileProjectsOpen(false);
+      return;
+    }
+    if (!inTerminal) {
+      if (currentProject?.id !== projectId) await setActive(projectId);
+      openChat(projectId, sessionId, title);
+      return;
+    }
+    setTerminalMode(true);
     setError(null);
     setSelectedCodexSessionId(sessionId);
     if (currentProject?.id !== projectId) {
@@ -960,8 +1014,12 @@ export function App() {
     const project = state.projects.find((item) => item.id === projectId);
     if (!project || removingProjectId) return;
 
+    if (chatStates[projectId]?.busy) {
+      setError("当前对话正在运行，请先中断或等待回复完成。");
+      return;
+    }
     const shouldRemove = window.confirm(
-      `从项目列表移除“${project.name}”？\n\n项目文件夹会保留在磁盘上，但该项目正在运行的终端会话将停止。`,
+      `从项目列表移除“${project.name}”？\n\n项目文件夹会保留在磁盘上，但该项目正在运行的终端和 Codex 对话将停止。`,
     );
     if (!shouldRemove) return;
 
@@ -1127,6 +1185,7 @@ export function App() {
                   <button type="button" className="settings-background-open" disabled={backgroundSessionBusy !== null}
                     aria-label={`打开后台会话 ${session.cwd}`}
                     onClick={() => {
+                      setTerminalMode(true);
                       setTerminalAttachRequest({ id: ++terminalAttachRequestIdRef.current, session });
                       setSettingsOpen(false);
                       setBackgroundMenuOpen(false);
@@ -1458,18 +1517,19 @@ export function App() {
             </div>
           )}
 
-          <button
-            type="button"
-            className="sidebar-new-terminal"
-            disabled={!isStateLoaded}
-            onClick={() => {
+          <div className="workspace-create">
+            <button type="button" className="sidebar-new-terminal" disabled={!isStateLoaded || chatStatus.busy}
+              onClick={() => currentProject ? openChat(currentProject.id) : void chooseProject()}>
+              <Plus size={16} aria-hidden="true" />新对话
+            </button>
+            <button type="button" className="sidebar-new-terminal" disabled={!isStateLoaded} onClick={() => {
               setMobileProjectsOpen(false);
-              requestTerminalControl("new-tab", true);
-            }}
-          >
-            <Plus size={16} aria-hidden="true" />
-            新建终端
-          </button>
+              setTerminalMode(true);
+              if (terminalMounted) requestTerminalControl("new-tab", true);
+            }}>
+              <SquareTerminal size={16} aria-hidden="true" />新建终端
+            </button>
+          </div>
 
           <div className="sidebar-section-heading">
             <span>工作区 <small>{state.projects.length}</small></span>
@@ -1529,7 +1589,7 @@ export function App() {
                         onClick={() => void selectProject(project.id)}
                       >
                         <span className="project-copy">
-                          <span className="project-title">{project.name}</span>
+                          <span className="project-title">{chatStates[project.id]?.pending && "待确认 · "}{project.name}</span>
                           <span className="project-path">{project.path}</span>
                         </span>
                       </button>
@@ -1576,11 +1636,11 @@ export function App() {
                           <div key={session.id} className="project-session-row">
                             <button
                               className={`project-session-item ${
-                                selectedCodexSessionId === session.id ? "active" : ""
+                                (showChat ? chatStatus.threadId : selectedCodexSessionId) === session.id ? "active" : ""
                               }`}
                               type="button"
                               title={`${session.title}\n${session.cwd}`}
-                              onClick={() => void resumeCodexSession(project.id, session.id, session.title)}
+                              onClick={() => void resumeCodexSession(project.id, session.id, session.title, terminalMode)}
                             >
                               <MessageSquare size={13} />
                               <span>{session.title}</span>
@@ -1677,6 +1737,7 @@ export function App() {
               </button>
             </header>
 
+            {!showChat && <>
             <div className="settings-row">
               <span className="settings-row-label">终端布局</span>
               <div className="settings-segments" role="group" aria-label="终端显示方式">
@@ -1730,6 +1791,7 @@ export function App() {
             </div>
 
             {renderBackgroundControls()}
+            </>}
 
             {currentProject && (
               <div className="settings-row settings-project-actions">
@@ -1905,7 +1967,45 @@ export function App() {
           </section>
         )}
 
-        {isStateLoaded && (
+        {isStateLoaded && currentProject && <>
+          <nav className="workbench-tools" aria-label="工作区工具">
+            <button className="mobile-project-menu-button" aria-label="切换项目" onClick={()=>setMobileProjectsOpen(true)}><PanelLeftOpen size={17}/></button>
+            <button aria-pressed={showChat} onClick={()=>{setTerminalMode(false);setBackgroundMenuOpen(false);}}>
+              对话{chatStatus.pending ? ' · 待确认' : chatStatus.busy ? ' · 处理中' : ''}
+            </button>
+            <button aria-pressed={!showChat} onClick={()=>setTerminalMode(true)}>终端</button>
+            {showChat && <span title={target?.title || currentProject.path}>{target?.title || currentProject.name}</span>}
+            <div className="terminal-mobile-action"><button title="设置" aria-label="设置" onClick={()=>setSettingsOpen(v=>!v)}><Settings size={17}/></button></div>
+          </nav>
+          <Suspense fallback={showChat ? <p role="status">正在加载对话…</p> : null}>
+            {state.projects.map((project) => {
+              const selected = project.id === currentProject.id;
+              if (!selected && !chatStates[project.id]?.busy) return null;
+              const chat = chatTargets[project.id];
+              return (
+                <CodexChat
+                  key={project.id + ":" + (chat?.serial ?? 0)}
+                  project={project}
+                  target={chat}
+                  visible={selected && showChat}
+                  onStatus={(status) => {
+                    setChatStates((prev) => ({ ...prev, [project.id]: status }));
+                    if (status.threadId && status.threadId !== chat?.threadId) {
+                      setChatTargets((prev) => ({
+                        ...prev,
+                        [project.id]: { projectId: project.id, serial: chat?.serial ?? 0, threadId: status.threadId },
+                      }));
+                    }
+                  }}
+                  onFinish={() => void loadCodexSessions(project)}
+                  onTerminal={(id) => void resumeCodexSession(project.id, id, chat?.title || "Codex", true)}
+                />
+              );
+            })}
+          </Suspense>
+        </>}
+        {isStateLoaded && (terminalMounted || !showChat) && (
+          <div className="terminal-workspace" hidden={showChat}>
           <TerminalPane
             headerActions={!isTauriRuntime() && webSessionLeaseSupported ? (
               <button ref={backgroundTriggerRef} type="button"
@@ -1931,9 +2031,9 @@ export function App() {
                 <Settings size={18} />
               </button>
             }
-            activeProjectId={currentProject?.id || null}
-            activeProjectName={currentProject?.name || null}
-            activeProjectPath={currentProject?.path || null}
+            activeProjectId={terminalBinding?.id || null}
+            activeProjectName={terminalBinding?.name || null}
+            activeProjectPath={terminalBinding?.path || null}
             appearance={terminalAppearance}
             controlRequest={terminalControlRequest}
             sessionResumeRequest={sessionResumeRequest}
@@ -1942,6 +2042,7 @@ export function App() {
             onControlStateChange={setTerminalControlState}
             onProjectFocus={setActive}
           />
+          </div>
         )}
       </section>
     </main>

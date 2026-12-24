@@ -1,6 +1,7 @@
 #![cfg(feature = "desktop")]
 
 mod atomic_state;
+mod codex_chat;
 mod codex_sessions;
 mod attachments;
 
@@ -287,6 +288,7 @@ fn remove_project(
     project_id: String,
 ) -> Result<WorkbenchState, String> {
     stop_terminals_for_project(&terminals, &project_id)?;
+    codex_chat::close_project(&project_id);
 
     {
         let mut state = store.0.lock().map_err(lock_error)?;
@@ -350,20 +352,36 @@ fn open_project_folder(store: State<'_, StateStore>, project_id: String) -> Resu
     reveal_folder(&path)
 }
 
+fn codex_project_path(store: &StateStore, project_id: &str) -> Result<String, String> {
+    let state = store.0.lock().map_err(lock_error)?;
+    state
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .map(|project| project.path.clone())
+        .ok_or_else(|| "项目不存在".to_string())
+}
+
+#[tauri::command]
+async fn codex_chat(
+    store: State<'_, StateStore>,
+    project_id: String,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let path = codex_project_path(&store, &project_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        codex_chat::chat_request(&project_id, Path::new(&path), request)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn list_codex_sessions(
     store: State<'_, StateStore>,
     project_id: String,
 ) -> Result<Vec<codex_sessions::CodexSessionSummary>, String> {
-    let path = {
-        let state = store.0.lock().map_err(lock_error)?;
-        state
-            .projects
-            .iter()
-            .find(|project| project.id == project_id)
-            .map(|project| project.path.clone())
-            .ok_or_else(|| "项目不存在".to_string())?
-    };
+    let path = codex_project_path(&store, &project_id)?;
 
     tauri::async_runtime::spawn_blocking(move || codex_sessions::list_codex_sessions(&path, 12, None))
         .await
@@ -658,6 +676,7 @@ pub fn run() {
             open_project_window,
             open_project_folder,
             list_codex_sessions,
+            codex_chat,
             terminal_start,
             terminal_write,
             terminal_resize,

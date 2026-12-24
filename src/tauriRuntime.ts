@@ -90,6 +90,8 @@ async function previewInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
       } satisfies DirectoryListing) as T;
     case "list_codex_sessions":
       return [] as CodexSessionSummary[] as T;
+    case "codex_chat":
+      throw new Error("预览环境无法连接 Codex，请使用桌面应用或工作台服务器。");
     case "set_terminal_appearance":
       if (args && !Array.isArray(args) && !(args instanceof ArrayBuffer) && !(args instanceof Uint8Array)) {
         previewState.terminalAppearance = args.appearance as WorkbenchState["terminalAppearance"];
@@ -214,9 +216,9 @@ async function serverInvoke<T>(cmd: string, args?: InvokeArgs): Promise<T> {
     init.body = JSON.stringify(requestArgs ?? {});
   }
 
-  const controller = ["terminal_attach", "terminal_stop", "terminal_background", "terminal_sessions", "terminal_resize"].includes(cmd)
+  const controller = ["codex_chat", "terminal_attach", "terminal_stop", "terminal_background", "terminal_sessions", "terminal_resize"].includes(cmd)
     ? new AbortController() : null;
-  const timeout = controller ? window.setTimeout(() => controller.abort(), 8000) : null;
+  const timeout = controller ? window.setTimeout(() => controller.abort(), cmd === "codex_chat" ? 60000 : 8000) : null;
   if (controller) init.signal = controller.signal;
   try {
     const response = await fetch(serverApiUrl(cmd), init);

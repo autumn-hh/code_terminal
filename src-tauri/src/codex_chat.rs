@@ -1,0 +1,621 @@
+//! A private stdio app-server per chat. Only the workbench's fixed operations
+//! cross the web boundary; the client never supplies JSON-RPC methods or cwd.
+use super::codex_sessions::{
+    codex_app_server_command, configure_history_process, same_workspace, HistoryProcess,
+};
+use serde_json::{json, Value};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+    process::Stdio,
+    sync::{mpsc, Arc, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+type Response = Result<Value, String>;
+const MAX_SESSIONS: usize = 12;
+const MAX_LINE: u64 = 32 << 20;
+const MAX_EVENTS: usize = 4096;
+const MAX_BYTES: usize = 8 << 20;
+const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const IDLE: Duration = Duration::from_secs(30 * 60);
+const COMMAND: &str = "item/commandExecution/requestApproval";
+const FILE: &str = "item/fileChange/requestApproval";
+const INPUT: &str = "item/tool/requestUserInput";
+
+#[derive(Default)]
+struct Stream {
+    cursor: u64,
+    bytes: usize,
+    events: VecDeque<(usize, Value)>,
+    approvals: HashMap<Value, Value>,
+    active_turn: Option<String>,
+    disconnected: bool,
+}
+
+impl Stream {
+    fn push(&mut self, message: Value, size: usize) {
+        let params = &message["params"];
+        match message["method"].as_str().unwrap_or_default() {
+            "turn/started" => self.active_turn = params["turn"]["id"].as_str().map(str::to_owned),
+            "turn/completed" => {
+                self.active_turn = None;
+                self.approvals.clear();
+            }
+            "serverRequest/resolved" => {
+                self.approvals.remove(&params["requestId"]);
+            }
+            _ => {}
+        }
+        self.cursor += 1;
+        self.events.push_back((size, message));
+        self.bytes += size;
+        while self.events.len() > MAX_EVENTS || self.bytes > MAX_BYTES {
+            self.bytes -= self.events.pop_front().unwrap().0;
+        }
+    }
+
+    fn poll(&self, after: u64) -> Response {
+        if self.disconnected && after >= self.cursor {
+            return Err("Codex 服务已断开，请重新打开会话".into());
+        }
+        let base = self.cursor - self.events.len() as u64;
+        let start = after.clamp(base, self.cursor);
+        let events: Vec<_> = self
+            .events
+            .iter()
+            .skip((start - base) as usize)
+            .take(256)
+            .map(|(_, m)| m)
+            .collect();
+        Ok(
+            json!({"events":events,"cursor":start + events.len() as u64,"gap":after < base || after > self.cursor}),
+        )
+    }
+}
+
+#[derive(Default)]
+struct Sessions {
+    live: HashMap<String, Arc<Session>>,
+    opening: HashSet<String>,
+}
+fn sessions() -> &'static Mutex<Sessions> {
+    static REGISTRY: OnceLock<Mutex<Sessions>> = OnceLock::new();
+    REGISTRY.get_or_init(Mutex::default)
+}
+
+struct Session {
+    project: String,
+    cwd: String,
+    thread_id: OnceLock<String>,
+    settings: OnceLock<Value>,
+    last_access: Mutex<Instant>,
+    stream: Mutex<Stream>,
+    pending: Mutex<HashMap<String, mpsc::Sender<Response>>>,
+    writer: mpsc::SyncSender<Value>,
+    sending: Mutex<()>,
+    _process: HistoryProcess,
+}
+
+impl Session {
+    fn spawn(project: &str, cwd: &str) -> Result<Arc<Self>, String> {
+        let mut command = codex_app_server_command();
+        configure_history_process(&mut command);
+        let mut process = HistoryProcess(
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("无法启动 Codex 服务：{e}"))?,
+        );
+        let mut input = process.0.stdin.take().unwrap();
+        let mut output = BufReader::new(process.0.stdout.take().unwrap());
+        let (writer, queue) = mpsc::sync_channel::<Value>(16);
+        let session = Arc::new(Session {
+            project: project.into(),
+            cwd: cwd.into(),
+            thread_id: OnceLock::new(),
+            settings: OnceLock::new(),
+            last_access: Mutex::new(Instant::now()),
+            stream: Mutex::default(),
+            pending: Mutex::default(),
+            writer,
+            sending: Mutex::new(()),
+            _process: process,
+        });
+        // A full pipe must not prevent timeout, close or a different chat from progressing.
+        thread::spawn(move || {
+            for msg in queue {
+                if writeln!(input, "{msg}")
+                    .and_then(|_| input.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let weak = Arc::downgrade(&session);
+        thread::spawn(move || {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let Ok(size) = output.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) else {
+                    break;
+                };
+                if size == 0 || size as u64 >= MAX_LINE {
+                    break;
+                }
+                let Some(chat) = weak.upgrade() else { return };
+                let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
+                    break;
+                };
+                chat.receive(msg, size);
+            }
+            if let Some(chat) = weak.upgrade() {
+                chat.stream.lock().unwrap().disconnected = true;
+                chat.pending.lock().unwrap().clear();
+            }
+        });
+        Ok(session)
+    }
+
+    fn receive(&self, mut msg: Value, size: usize) {
+        let Some(method) = msg["method"].as_str() else {
+            if let Some(id) = msg["id"].as_str() {
+                if let Some(tx) = self.pending.lock().unwrap().remove(id) {
+                    let result = if msg["error"].is_null() {
+                        Ok(msg["result"].take())
+                    } else {
+                        Err(msg["error"]["message"]
+                            .as_str()
+                            .unwrap_or("Codex 请求失败")
+                            .to_owned())
+                    };
+                    let _ = tx.send(result);
+                }
+            }
+            return;
+        };
+        let owned = self
+            .thread_id
+            .get()
+            .is_some_and(|id| msg["params"]["threadId"].as_str() == Some(id));
+        let mut stream = self.stream.lock().unwrap();
+        if let Some(id) = msg.get("id") {
+            if !owned
+                || !matches!(method, COMMAND | FILE | INPUT)
+                || stream.approvals.len() >= 32
+                || size > 512 * 1024
+            {
+                let _ = self.write(json!({"id":id,"error":{"code":-32601,"message":"Unsupported workbench request"}}));
+                return;
+            }
+            stream.approvals.insert(id.clone(), msg.clone());
+        } else if !owned
+            || !(method.starts_with("item/")
+                || method.starts_with("turn/")
+                || matches!(
+                    method,
+                    "thread/tokenUsage/updated"
+                        | "thread/status/changed"
+                        | "serverRequest/resolved"
+                        | "error"
+                ))
+        {
+            return;
+        }
+        stream.push(msg, size);
+    }
+
+    fn write(&self, msg: Value) -> Result<(), String> {
+        self.writer
+            .try_send(msg)
+            .map_err(|_| "Codex 服务繁忙或已断开".to_string())
+    }
+
+    fn call(&self, method: &str, params: Value) -> Response {
+        let id = Uuid::new_v4().to_string();
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut pending = self.pending.lock().unwrap();
+            if pending.len() >= 8 {
+                return Err("Codex 服务繁忙".into());
+            }
+            pending.insert(id.clone(), tx);
+        }
+        let result = self
+            .write(json!({"id":id,"method":method,"params":params}))
+            .and_then(|_| {
+                rx.recv_timeout(RPC_TIMEOUT)
+                    .map_err(|_| format!("Codex {method} 超时或服务断开，请检查会话状态"))?
+            });
+        self.pending.lock().unwrap().remove(&id);
+        result
+    }
+
+    fn respond(&self, request: &Value) -> Response {
+        let mut stream = self.stream.lock().unwrap();
+        let id = &request["id"];
+        let pending = stream
+            .approvals
+            .get(id)
+            .ok_or("该请求已失效或不属于当前会话")?;
+        let result = validate_response(pending, &request["result"])?;
+        self.write(json!({"id":id,"result":result}))?;
+        stream.approvals.remove(id);
+        Ok(json!({}))
+    }
+}
+
+fn validate_response(pending: &Value, result: &Value) -> Response {
+    if result.to_string().len() > 65536 {
+        return Err("回答过长".into());
+    }
+    match pending["method"].as_str() {
+        Some(COMMAND | FILE)
+            if matches!(
+                result["decision"].as_str(),
+                Some("accept" | "acceptForSession" | "decline" | "cancel")
+            ) =>
+        {
+            Ok(json!({"decision":result["decision"]}))
+        }
+        Some(INPUT) => {
+            let questions = pending["params"]["questions"]
+                .as_array()
+                .ok_or("问题格式无效")?;
+            let mut answers = json!({});
+            for question in questions {
+                let key = question["id"].as_str().ok_or("问题 ID 无效")?;
+                let values = result["answers"][key]["answers"]
+                    .as_array()
+                    .filter(|a| a.iter().all(Value::is_string))
+                    .ok_or("请回答所有问题")?;
+                answers[key] = json!({"answers":values});
+            }
+            Ok(json!({"answers":answers}))
+        }
+        _ => Err("不支持的审批结果".into()),
+    }
+}
+
+fn validate_thread(thread: &Value, cwd: &str, expected: Option<&str>) -> Result<String, String> {
+    let id = thread["id"]
+        .as_str()
+        .filter(|v| Uuid::parse_str(v).is_ok())
+        .ok_or("会话 ID 无效")?;
+    if expected.is_some_and(|e| e != id)
+        || !thread["cwd"]
+            .as_str()
+            .is_some_and(|path| same_workspace(cwd, path))
+        || !thread["parentThreadId"].is_null()
+        || !thread["agentRole"].is_null()
+    {
+        return Err("会话不属于当前工作区".into());
+    }
+    if thread["status"]["type"] == "active"
+        || thread["turns"]
+            .as_array()
+            .is_some_and(|turns| turns.iter().any(|t| t["status"] == "inProgress"))
+    {
+        return Err("会话正在运行，请在原会话完成后再打开".into());
+    }
+    Ok(id.to_owned())
+}
+
+fn model(request: &Value) -> Result<Option<&str>, String> {
+    if request["model"].is_null() {
+        return Ok(None);
+    }
+    request["model"]
+        .as_str()
+        .filter(|m| !m.trim().is_empty() && m.len() <= 256 && !m.contains(char::is_control))
+        .map(Some)
+        .ok_or_else(|| "模型名无效".into())
+}
+
+fn open(project: &str, cwd: &str, request: &Value) -> Response {
+    let resume = if request["threadId"].is_null() {
+        None
+    } else {
+        Some(
+            request["threadId"]
+                .as_str()
+                .filter(|s| Uuid::parse_str(s).is_ok())
+                .ok_or("历史会话 ID 无效")?,
+        )
+    };
+    let sandbox = match request["sandbox"].as_str() {
+        Some("read-only") => "read-only",
+        None | Some("workspace-write") => "workspace-write",
+        _ => return Err("不支持的工作区权限".into()),
+    };
+    let mut params =
+        json!({"cwd":cwd,"model":model(request)?,"approvalPolicy":"on-request","sandbox":sandbox});
+    let session_id = Uuid::new_v4().to_string();
+    let reservation = resume.unwrap_or(&session_id).to_owned();
+    {
+        let mut registry = sessions().lock().unwrap();
+        if registry.live.len() + registry.opening.len() >= MAX_SESSIONS {
+            return Err("对话已达上限，请先关闭其他会话".into());
+        }
+        if resume.is_some_and(|id| {
+            registry
+                .live
+                .values()
+                .any(|s| s.thread_id.get().is_some_and(|v| v == id))
+        }) || !registry.opening.insert(reservation.clone())
+        {
+            return Err("该会话已打开，请先关闭原对话".into());
+        }
+    }
+    // Process creation and JSON-RPC may block. Reserve the thread but never
+    // hold the registry lock while waiting on either of them.
+    let result = (|| -> Result<_, String> {
+        let chat = Session::spawn(project, cwd)?;
+        chat.call("initialize", json!({
+            "clientInfo": {
+                "name":"code_terminal", "title":"Code Terminal", "version":env!("CARGO_PKG_VERSION")
+            }
+        }))?;
+        chat.write(json!({"method":"initialized","params":{}}))?;
+        let mut response = if let Some(id) = resume {
+            let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
+            validate_thread(&read["thread"], cwd, Some(id))?;
+            drop(read);
+            params["threadId"] = json!(id);
+            chat.call("thread/resume", params)?
+        } else {
+            chat.call("thread/start", params)?
+        };
+        let id = validate_thread(&response["thread"], cwd, resume)?;
+        let _ = chat.thread_id.set(id);
+        let _ = chat
+            .settings
+            .set(json!({"model":response["model"],"sandbox":response["sandbox"]}));
+        response["sessionId"] = json!(session_id);
+        Ok((chat, response))
+    })();
+    let (chat, response) = {
+        let mut registry = sessions().lock().unwrap();
+        registry.opening.remove(&reservation);
+        let (chat, response) = result?;
+        registry.live.insert(session_id.clone(), Arc::clone(&chat));
+        (chat, response)
+    };
+    {
+        // No strong reference to the process survives close. Dead clients expire
+        // even if no further requests arrive at the workbench.
+        let key = session_id;
+        let weak = Arc::downgrade(&chat);
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_secs(30));
+            let Some(chat) = weak.upgrade() else { break };
+            if chat.last_access.lock().unwrap().elapsed() > IDLE
+                || chat.stream.lock().unwrap().disconnected
+            {
+                sessions().lock().unwrap().live.remove(&key);
+                break;
+            }
+        });
+    }
+    Ok(response)
+}
+
+pub(crate) fn close_project(project_id: &str) {
+    let mut registry = sessions().lock().unwrap();
+    let ids: Vec<_> = registry
+        .live
+        .iter()
+        .filter(|(_, s)| s.project == project_id)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let removed: Vec<_> = ids
+        .iter()
+        .filter_map(|id| registry.live.remove(id))
+        .collect();
+    drop(registry);
+    drop(removed);
+}
+
+pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Response {
+    let cwd = cwd.to_str().ok_or("项目路径无效")?;
+    let action = request["action"].as_str().ok_or("缺少对话操作")?;
+    if action == "open" {
+        return open(project_id, cwd, &request);
+    }
+    let key = request["sessionId"].as_str().ok_or("缺少会话 ID")?;
+    let chat = sessions()
+        .lock()
+        .unwrap()
+        .live
+        .get(key)
+        .cloned()
+        .filter(|s| s.project == project_id && s.cwd == cwd)
+        .ok_or("会话已关闭或不属于该项目，请重新打开")?;
+    *chat.last_access.lock().unwrap() = Instant::now();
+    let id = chat.thread_id.get().ok_or("会话未就绪")?;
+    match action {
+        "snapshot" => {
+            let mut result = chat.settings.get().cloned().unwrap_or_else(|| json!({}));
+            let (cursor, active, pending) = {
+                let stream = chat.stream.lock().unwrap();
+                if stream.disconnected {
+                    return Err("Codex 服务已断开，请重新打开会话".into());
+                }
+                (
+                    stream.cursor,
+                    stream.active_turn.clone(),
+                    stream.approvals.values().cloned().collect::<Vec<_>>(),
+                )
+            };
+            let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
+            result["thread"] = read["thread"].clone();
+            result["sessionId"] = json!(key);
+            result["cursor"] = json!(cursor);
+            result["pending"] = json!(pending);
+            result["activeTurnId"] = json!(active);
+            Ok(result)
+        }
+        "poll" => chat
+            .stream
+            .lock()
+            .unwrap()
+            .poll(request["after"].as_u64().unwrap_or_default()),
+        "models" => chat.call("model/list", json!({"limit":100})),
+        "send" => {
+            let _guard = chat.sending.try_lock().map_err(|_| "消息发送中")?;
+            if chat.stream.lock().unwrap().active_turn.is_some() {
+                return Err("请等待当前回复完成".into());
+            }
+            let text = request["text"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 512 * 1024)
+                .ok_or("消息为空或超过 512 KiB")?;
+            chat.call(
+                "turn/start",
+                json!({
+                    "threadId": id,
+                    "input": [{"type":"text", "text":text, "text_elements":[]}],
+                    "model": model(&request)?
+                }),
+            )
+        }
+        "interrupt" => {
+            let turn = request["turnId"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("缺少轮次 ID")?;
+            chat.call("turn/interrupt", json!({"threadId":id,"turnId":turn}))
+        }
+        "respond" => chat.respond(&request),
+        "close" => {
+            sessions().lock().unwrap().live.remove(key);
+            Ok(json!({}))
+        }
+        _ => Err("不支持的对话操作".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_replay_and_reports_gaps() {
+        let mut stream = Stream::default();
+        stream.push(
+            json!({"method":"turn/started","params":{"turn":{"id":"t"}}}),
+            MAX_BYTES,
+        );
+        assert_eq!(stream.active_turn.as_deref(), Some("t"));
+        stream.push(json!({"method":"turn/completed"}), 25);
+        assert!(stream.active_turn.is_none());
+        let batch = stream.poll(0).unwrap();
+        assert_eq!(batch["gap"], true);
+        assert_eq!(batch["cursor"], 2);
+        assert_eq!(batch["events"][0]["method"], "turn/completed");
+        assert_eq!(stream.poll(2).unwrap()["events"], json!([]));
+        for n in 0..MAX_EVENTS + 1 {
+            stream.push(json!({"n":n}), 32);
+        }
+        assert_eq!(stream.events.len(), MAX_EVENTS);
+        let page = stream.poll(3).unwrap();
+        assert_eq!(page["cursor"], 259);
+        assert_eq!(stream.poll(259).unwrap()["events"][0]["n"], 257);
+    }
+
+    #[test]
+    fn resume_checks_identity_directory_and_running_turns() {
+        let id = Uuid::new_v4().to_string();
+        let mut value = json!({"id":id,"cwd":".","turns":[]});
+        assert!(validate_thread(&value, ".", Some(&id)).is_ok());
+        assert!(validate_thread(&value, "..", Some(&id)).is_err());
+        assert!(validate_thread(&value, ".", Some("other")).is_err());
+        value["turns"] = json!([{"status":"inProgress"}]);
+        assert!(validate_thread(&value, ".", Some(&id)).is_err());
+        assert!(open("p", ".", &json!({"sandbox":"danger-full-access"})).is_err());
+    }
+
+    #[test]
+    fn responses_are_limited_to_the_requested_kind_and_fields() {
+        let command = json!({"method":COMMAND});
+        assert!(validate_response(
+            &command,
+            &json!({"decision":{"acceptWithExecpolicyAmendment":{}}})
+        )
+        .is_err());
+        assert_eq!(
+            validate_response(&command, &json!({"decision":"decline","extra":true})).unwrap(),
+            json!({"decision":"decline"})
+        );
+        let question = json!({"method":INPUT,"params":{"questions":[{"id":"choice"}]}});
+        assert!(validate_response(&question, &json!({"decision":"accept"})).is_err());
+        let answer = json!({"answers":{"choice":{"answers":["first"]}}});
+        assert_eq!(validate_response(&question, &answer).unwrap(), answer);
+    }
+
+    #[test]
+    #[ignore = "requires a locally installed Codex CLI"]
+    fn real_codex_ephemeral_handshake() {
+        let cwd = std::env::current_dir().unwrap();
+        let cwd = cwd.to_str().unwrap();
+        let chat = Session::spawn("smoke", cwd).unwrap();
+        chat.call(
+            "initialize",
+            json!({
+                "clientInfo":{"name":"code_terminal","title":"Code Terminal","version":"0.1.0"}
+            }),
+        )
+        .unwrap();
+        chat.write(json!({"method":"initialized","params":{}}))
+            .unwrap();
+        let response = chat
+            .call(
+                "thread/start",
+                json!({
+                    "cwd":cwd,"sandbox":"read-only","approvalPolicy":"on-request","ephemeral":true
+                }),
+            )
+            .unwrap();
+        let id = validate_thread(&response["thread"], cwd, None).unwrap();
+        chat.thread_id.set(id.clone()).unwrap();
+        let sid = Uuid::new_v4().to_string();
+        sessions()
+            .lock()
+            .unwrap()
+            .live
+            .insert(sid.clone(), chat.clone());
+        let call = |project: &str, action: &str| {
+            chat_request(
+                project,
+                Path::new(cwd),
+                json!({"sessionId":sid,"action":action}),
+            )
+        };
+        assert!(call("wrong", "poll").is_err());
+        assert!(call("smoke", "turn/start").is_err());
+        assert!(call("smoke", "models").unwrap()["data"].is_array());
+        chat.receive(
+            json!({"method":"turn/started","params":{"threadId":"other"}}),
+            50,
+        );
+        chat.receive(
+            json!({"method":"turn/started","params":{"threadId":id,"turn":{"id":"t"}}}),
+            100,
+        );
+        assert_eq!(
+            call("smoke", "poll").unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(call("smoke", "close").is_ok());
+        assert!(call("smoke", "poll").is_err());
+    }
+}

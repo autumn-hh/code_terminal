@@ -29,6 +29,8 @@ use uuid::Uuid;
 
 #[path = "atomic_state.rs"]
 mod atomic_state;
+#[path = "codex_chat.rs"]
+mod codex_chat;
 #[path = "codex_sessions.rs"]
 mod codex_sessions;
 #[path = "attachments.rs"]
@@ -213,6 +215,13 @@ struct ProjectIdRequest {
 struct SessionHistoryRequest {
     project_id: String,
     session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CodexChatRequest {
+    project_id: String,
+    request: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -441,6 +450,7 @@ pub async fn run() -> Result<(), String> {
         .route("/api/open_project_window", post(open_project_window))
         .route("/api/open_project_folder", post(open_project_folder))
         .route("/api/list_codex_sessions", post(list_codex_sessions))
+        .route("/api/codex_chat", post(codex_chat))
         .route("/api/terminal_start", post(terminal_start))
         .route("/api/terminal_write", post(terminal_write))
         .route("/api/terminal_resize", post(terminal_resize))
@@ -809,6 +819,7 @@ async fn remove_project(
     let project_id = request.project_id.clone();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        codex_chat::close_project(&project_id);
         stop_terminals_for_project(&terminals, &project_id)
     }).await.map_err(|e| ApiError::internal(e.to_string()))??;
     let next_state = {
@@ -856,6 +867,37 @@ async fn open_project_folder(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn codex_project_path(state: &AppState, project_id: &str) -> Result<String, ApiError> {
+    let current = state.state_store.lock().map_err(lock_error)?;
+    current
+        .projects
+        .iter()
+        .find(|project| project.id == project_id)
+        .map(|project| project.path.clone())
+        .ok_or_else(|| ApiError::bad_request("项目不存在"))
+}
+
+async fn codex_chat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<TokenQuery>,
+    Json(payload): Json<CodexChatRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    authorize(&state.config, &headers, query.token.as_deref())?;
+    let CodexChatRequest { project_id, request } = payload;
+    let path = codex_project_path(&state, &project_id)?;
+    tokio::task::spawn_blocking(move || {
+        if request.get("action").and_then(|v| v.as_str()) == Some("open") {
+            terminal_lifecycle::check_task_capacity().map_err(ApiError::busy)?;
+        }
+        codex_chat::chat_request(&project_id, Path::new(&path), request)
+            .map(Json)
+            .map_err(ApiError::bad_request)
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
 async fn list_codex_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -865,15 +907,7 @@ async fn list_codex_sessions(
     authorize(&state.config, &headers, query.token.as_deref())?;
     let session_id = request.session_id.as_deref().map(Uuid::parse_str).transpose()
         .map_err(|_| ApiError::bad_request("会话编号无效"))?;
-    let path = {
-        let current = state.state_store.lock().map_err(lock_error)?;
-        current
-            .projects
-            .iter()
-            .find(|project| project.id == request.project_id)
-            .map(|project| project.path.clone())
-            .ok_or_else(|| ApiError::bad_request("项目不存在"))?
-    };
+    let path = codex_project_path(&state, &request.project_id)?;
 
     terminal_lifecycle::check_task_capacity().map_err(ApiError::busy)?;
     let permit = state.history_slots.clone().try_acquire_owned()
