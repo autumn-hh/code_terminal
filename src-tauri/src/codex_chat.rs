@@ -358,6 +358,17 @@ fn permission_params(mode: &str) -> Response {
     }
 }
 
+fn connected_session(project: &str, cwd: &str) -> Result<Arc<Session>, String> {
+    let chat = Session::spawn(project, cwd)?;
+    chat.call("initialize", json!({
+        "clientInfo": {
+            "name":"code_terminal", "title":"Code Terminal", "version":env!("CARGO_PKG_VERSION")
+        }
+    }))?;
+    chat.write(json!({"method":"initialized","params":{}}))?;
+    Ok(chat)
+}
+
 fn open(project: &str, cwd: &str, request: &Value) -> Response {
     let resume = if request["threadId"].is_null() {
         None
@@ -393,13 +404,7 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
     // Process creation and JSON-RPC may block. Reserve the thread but never
     // hold the registry lock while waiting on either of them.
     let result = (|| -> Result<_, String> {
-        let chat = Session::spawn(project, cwd)?;
-        chat.call("initialize", json!({
-            "clientInfo": {
-                "name":"code_terminal", "title":"Code Terminal", "version":env!("CARGO_PKG_VERSION")
-            }
-        }))?;
-        chat.write(json!({"method":"initialized","params":{}}))?;
+        let chat = connected_session(project, cwd)?;
         let mut response = if let Some(id) = resume {
             let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
             validate_thread(&read["thread"], cwd, Some(id))?;
@@ -479,6 +484,12 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Resp
         }
         Some("codex") | None => (),
         _ => return Err("未知的 CLI".into()),
+    }
+    if action == "modelCatalog" {
+        // No thread/start, history entry or persistent session for menu prefetch.
+        static PREFETCH: Mutex<()> = Mutex::new(());
+        let _guard = PREFETCH.try_lock().map_err(|_| "模型列表正在加载")?;
+        return connected_session(project_id, cwd)?.call("model/list", json!({"limit":100}));
     }
     if action == "open" {
         return open(project_id, cwd, &request);
@@ -670,6 +681,15 @@ mod tests {
         assert!(validate_response(&question, &json!({"decision":"accept"})).is_err());
         let answer = json!({"answers":{"choice":{"answers":["first"]}}});
         assert_eq!(validate_response(&question, &answer).unwrap(), answer);
+    }
+
+    #[test]
+    #[ignore = "requires a locally installed Codex CLI"]
+    fn real_model_catalog_without_thread() {
+        let cwd = std::env::current_dir().unwrap();
+        let catalog = chat_request("catalog-test", &cwd, json!({"action":"modelCatalog"})).unwrap();
+        assert!(!catalog["data"].as_array().unwrap().is_empty());
+        assert!(!sessions().lock().unwrap().live.values().any(|s| s.project == "catalog-test"));
     }
 
     #[test]

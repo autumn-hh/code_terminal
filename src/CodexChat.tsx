@@ -38,6 +38,26 @@ function preference(key: string, value?: string) {
     return "";
   }
 }
+function cachedModels(base: string): Model[] {
+  try {
+    const rows = JSON.parse(preference(base + ".catalog") || "[]");
+    return Array.isArray(rows) ? rows.filter((m) => typeof m?.model === "string" && !m.hidden &&
+      (!m.supportedReasoningEfforts || (Array.isArray(m.supportedReasoningEfforts) &&
+        m.supportedReasoningEfforts.every((e: { reasoningEffort: string }) => typeof e?.reasoningEffort === "string")))) : [];
+  } catch { return []; }
+}
+
+function cachedClaudeLabels(base: string): Record<string, string> {
+  try {
+    const labels = JSON.parse(preference(base + ".claude.labels") || "{}");
+    return Object.fromEntries(["", "sonnet", "opus", "haiku"]
+      .filter((alias) => typeof labels[alias] === "string")
+      .map((alias) => [alias, labels[alias]]));
+  } catch {
+    return {};
+  }
+}
+
 type Snapshot = {
   permissionMode?: string;
   approvalPolicy?: string | object;
@@ -120,9 +140,11 @@ export function CodexChat({
   const [paths, setPaths] = useState<string[]>([]);
   const [model, setModel] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
-  const [models, setModels] = useState<Model[]>([]);
-  const [claudeModels, setClaudeModels] = useState<Record<string, string>>({});
-  const selected = models.find((m) => m.model === model);
+  const [models, setModels] = useState<Model[]>(() => cachedModels(base));
+  const catalogRequest = useRef(0);
+  const refreshed = useRef(0);
+  const [claudeModels, setClaudeModels] = useState(() => cachedClaudeLabels(base));
+  const selected = codex ? models.find((m) => m.model === model) : undefined;
   const options = codex
     ? (selected?.supportedReasoningEfforts?.map((e) => e.reasoningEffort) ?? [
         "low",
@@ -173,8 +195,12 @@ export function CodexChat({
     if (provider !== "claude") return;
     let gone = false;
     void call<Record<string,string>>({ action: "claudeModels" })
-      .then((labels) => { if (!gone) setClaudeModels(labels); })
-      .catch(() => { if (!gone) setClaudeModels({}); });
+      .then((labels) => {
+        if (gone) return;
+        preference(base + ".claude.labels", JSON.stringify(labels));
+        setClaudeModels(labels);
+      })
+      .catch(() => { /* Keep the last known labels when the host is unavailable. */ });
     return () => { gone = true; };
   }, [provider, project.id]);
   const prompt = stream.pending[0];
@@ -222,19 +248,32 @@ export function CodexChat({
     loadModels(sessionId);
   }
 
-  function loadModels(sessionId: string) {
+  function loadModels(sessionId?: string) {
+    const requestId = ++catalogRequest.current;
     setLoadingModels(true);
-    void call<{ data: Model[] }>({ action: "models", sessionId })
+    void call<{ data: Model[] }>(sessionId ? { action: "models", sessionId } : { action: "modelCatalog" })
       .then((result) => {
-        if (connection.current === sessionId) setModels(result.data.filter((m) => !m.hidden));
+        if (catalogRequest.current !== requestId) return;
+        const rows = result.data.filter((m) => !m.hidden).map(({ model, hidden, supportedReasoningEfforts, defaultReasoningEffort }) =>
+          ({ model, hidden, supportedReasoningEfforts, defaultReasoningEffort }));
+        if (!rows.length) return;
+        setModels(rows);
+        refreshed.current = Date.now();
+        preference(base + ".catalog", JSON.stringify(rows));
       })
-      .catch(() => {
-        if (connection.current === sessionId) setModels([]);
+      .catch((e) => {
+        if (catalogRequest.current === requestId && !models.length && sessionId) setError(String(e));
       })
       .finally(() => {
-        if (connection.current === sessionId) setLoadingModels(false);
+        if (catalogRequest.current === requestId) setLoadingModels(false);
       });
   }
+
+  useEffect(() => {
+    if (!visible || !codex || session || threadId || busy || loadingModels || refreshed.current) return;
+    const timer = window.setTimeout(() => loadModels(), 100);
+    return () => window.clearTimeout(timer);
+  }, [visible, codex, session, threadId]);
 
   // Delay opening until after React StrictMode's throwaway mount.
   useEffect(() => {
@@ -385,10 +424,8 @@ export function CodexChat({
     if (session && codex && stream.turns.length) connection.current = "";
     preference(base + ".provider", next);
     setProvider(next);
-    setLoadingModels(false);
     setEffort(preference((next === "codex" ? base : base + "." + next) + ".effort"));
     setModel("");
-    setModels([]);
     setSession("");
     setStream(empty);
     setOffline("");
@@ -422,7 +459,7 @@ export function CodexChat({
     void run(async () => {
       let sessionId = session;
       if (!sessionId) {
-        const data = await call<Snapshot>({ action: "open", sandbox });
+        const data = await call<Snapshot>({ action: "open", sandbox, model: model || undefined });
         adopt(data);
         sessionId = data.sessionId;
       }
@@ -461,7 +498,6 @@ export function CodexChat({
   const modelName = (value: string) => provider === "claude" && claudeModels[value]
     ? (value ? "" : "默认 · ") + claudeModels[value] : value || "默认模型";
   const modelCaption = modelName(model);
-  const canLoadModels = codex && !session && !threadId;
   const readOnly = sandbox === "read-only";
   return (
     <section className="codex-chat" aria-label={name + " 对话"} hidden={!visible}>
@@ -627,14 +663,12 @@ export function CodexChat({
               caption={modelCaption}
               icon={<Box size={15} />}
               searchable
-              loading={loadingModels || (canLoadModels && busy)}
-              disabled={!!active || !!offline || (!codex && !available.length) || (busy && !canLoadModels)}
+              loading={codex && !models.length && loadingModels}
+              disabled={!!active || !!offline || (!codex && !available.length) || busy}
               onOpen={() => {
-                if (canLoadModels)
-                  void run(async () => adopt(await call<Snapshot>({ action: "open", sandbox })));
-                else if (codex && session && !models.length && !loadingModels) loadModels(session);
+                if (codex && !loadingModels && Date.now() - refreshed.current > 300000) loadModels(session);
               }}
-              hint={canLoadModels ? "连接 Codex 并选择模型，连接后权限固定" : modelCaption}
+              hint={modelCaption}
               choices={[...new Set([model, ...available])].map((value) => ({
                 value,
                 label: modelName(value),
@@ -661,7 +695,7 @@ export function CodexChat({
             <span className="chat-spacer" aria-hidden="true" />
             {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline} onClick={() => {
               void run(async () => {
-                if (!session) adopt(await call<Snapshot>({ action: "open", sandbox }));
+                if (!session) adopt(await call<Snapshot>({ action: "open", sandbox, model: model || undefined }));
                 setMcpOpen(!mcpOpen);
               });
             }}>MCP</button>}
