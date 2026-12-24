@@ -1165,6 +1165,18 @@ export function App() {
       }} />;
   }
 
+  const showSidebarBrand = !hasCustomWindowChrome || isMacNativeChrome || mobileProjectsOpen;
+  const projectActions = (
+    <div className="project-root-actions">
+      <button className="sidebar-icon" type="button" title="打开项目" aria-label="打开项目" onClick={chooseProject}>
+        <FolderPlus size={16} />
+      </button>
+      <button className="sidebar-icon" type="button" title="隐藏项目栏" aria-label="隐藏项目栏" onClick={closeProjectPanel}>
+        <PanelLeftClose size={16} />
+      </button>
+    </div>
+  );
+
   return (
     <main
       className={`shell ${isSidebarCollapsed ? "sidebar-collapsed" : ""} ${
@@ -1431,25 +1443,20 @@ export function App() {
 
       {(!isSidebarCollapsed || mobileProjectsOpen) && (
         <aside className={`sidebar ${mobileProjectsOpen ? "mobile-open" : ""}`} aria-label="项目列表">
-          <div className="project-root">
-            <div className="project-root-title" title={appWindowTitle}>
-              <span className="brand-mark">
-                <SquareTerminal size={18} />
-              </span>
-              <span className="brand-copy">
-                <strong>{appWindowTitle}</strong>
-                <small>{appWindowSubtitle}</small>
-              </span>
+          {showSidebarBrand && (
+            <div className="project-root">
+              <div className="project-root-title" title={appWindowTitle}>
+                <span className="brand-mark">
+                  <SquareTerminal size={18} />
+                </span>
+                <span className="brand-copy">
+                  <strong>{appWindowTitle}</strong>
+                  <small>{appWindowSubtitle}</small>
+                </span>
+              </div>
+              {projectActions}
             </div>
-            <div className="project-root-actions">
-              <button className="sidebar-icon" type="button" title="打开项目" aria-label="打开项目" onClick={chooseProject}>
-                <FolderPlus size={16} />
-              </button>
-              <button className="sidebar-icon" type="button" title="隐藏项目栏" aria-label="隐藏项目栏" onClick={closeProjectPanel}>
-                <PanelLeftClose size={16} />
-              </button>
-            </div>
-          </div>
+          )}
 
           <button
             type="button"
@@ -1465,8 +1472,8 @@ export function App() {
           </button>
 
           <div className="sidebar-section-heading">
-            <span>工作区</span>
-            <small>{state.projects.length}</small>
+            <span>工作区 <small>{state.projects.length}</small></span>
+            {!showSidebarBrand && projectActions}
           </div>
 
           <nav
