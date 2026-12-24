@@ -3,6 +3,15 @@ import test from "node:test";
 import { mergeTurn, receive } from "../.test-dist/chatStream.js";
 
 const initial = { threadId: "thread", turns: [], pending: [] };
+
+test("MCP requests without itemId stay scoped, deduplicated and resolvable", () => {
+  const request = { method: "mcpServer/elicitation/request", id: 0, params: { threadId: "thread", serverName: "test" } };
+  const state = receive(receive(initial, request), request);
+  assert.equal(state.pending.length, 1);
+  assert.equal(state.pending[0].params.serverName, "test");
+  assert.equal(receive({ ...initial, threadId: "other" }, request).pending.length, 0);
+  assert.equal(receive(state, event("serverRequest/resolved", { requestId: 0 })).pending.length, 0);
+});
 const turn = { id: "turn", status: "inProgress", items: [] };
 const event = (method, fields = {}, id) => ({
   method,

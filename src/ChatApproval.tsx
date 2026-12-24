@@ -14,6 +14,39 @@ export function ChatApproval({
 }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const p = prompt.params;
+  if (prompt.method === "mcpServer/elicitation/request") {
+    const schema = p.requestedSchema;
+    const fields = Object.keys(schema?.properties ?? {}).length > 0 || !!schema?.required?.length;
+    return (
+      <form className="chat-approval" onSubmit={(event) => {
+        event.preventDefault();
+        const input = event.currentTarget.elements.namedItem("answer") as HTMLTextAreaElement | null;
+        let content = {};
+        if (input) {
+          try {
+            content = JSON.parse(input.value);
+            if (!content || typeof content !== "object" || Array.isArray(content) ||
+                schema?.required?.some((key) => !Object.prototype.hasOwnProperty.call(content, key))) throw Error();
+          } catch {
+            input.setCustomValidity("请填写包含全部必填字段的 JSON 对象");
+            input.reportValidity();
+            return;
+          }
+        }
+        respond({ action: "accept", content });
+      }}>
+        <strong>MCP 授权 · {p.serverName}</strong>
+        <pre>{p.message}</pre>
+        {p.mode === "url" && <p>请核对并复制网址到浏览器完成授权后再确认。{p.url}</p>}
+        {fields && <>
+          <pre>{JSON.stringify(schema, null, 2)}</pre>
+          <textarea name="answer" required aria-label="MCP 表单 JSON" placeholder="填写 JSON 对象" onChange={(e) => e.target.setCustomValidity("")} />
+        </>}
+        <button type="button" disabled={busy} onClick={() => respond({ action: "decline" })}>拒绝</button>
+        <button className="chat-primary" disabled={busy}>{p.mode === "url" ? "已完成授权" : "允许本次"}</button>
+      </form>
+    );
+  }
   if (p.questions) {
     const questions = p.questions;
     return (

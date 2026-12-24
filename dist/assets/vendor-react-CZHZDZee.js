@@ -1,4 +1,4 @@
-import{r as xo}from"./vendor-icons-7ievMFUT.js";var _o={exports:{}};var Kr={};/**
+import{r as xo}from"./vendor-icons-CA8iZ48l.js";var _o={exports:{}};var Kr={};/**
  * @license React
  * react-jsx-runtime.production.min.js
  *

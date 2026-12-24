@@ -102,6 +102,13 @@
 .chat-divider { flex: none; width: 1px; height: 15px; margin-inline: 3px; background: var(--terminal-border); }
 .chat-tools .chat-model { flex: 0 1 auto; max-width: 240px; }
 .chat-spacer { flex: 1; }
+.chat-mcp { max-height: 32vh; overflow: auto; padding: 10px 14px; margin-bottom: 8px; border: 1px solid var(--terminal-border); border-radius: 14px; background: var(--terminal-panel); font-size: 13px; overflow-wrap: anywhere; }
+.chat-mcp header, .chat-mcp > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chat-mcp strong { margin-right: auto; min-width: 0; }
+.chat-mcp > div { padding: 8px 0; border-top: 1px solid var(--terminal-border); }
+.chat-mcp span { color: var(--terminal-muted); }
+.chat-mcp small { flex-basis: 100%; font-size: 12px; }
+.chat-approval textarea { width: 100%; min-height: 70px; color: inherit; background: var(--terminal-panel); }
 .chat-effort svg:first-child { color: color-mix(in srgb, var(--terminal-accent) 76%, var(--terminal-fg)); }
 .chat-tools .chat-add, .chat-bottom .chat-latest, .chat-tools .chat-primary {
   flex: none; width: 34px; height: 34px; padding: 0; border-radius: 50%; background: var(--terminal-panel);

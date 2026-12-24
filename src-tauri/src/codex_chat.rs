@@ -30,6 +30,7 @@ const IDLE: Duration = Duration::from_secs(30 * 60);
 const COMMAND: &str = "item/commandExecution/requestApproval";
 const FILE: &str = "item/fileChange/requestApproval";
 const INPUT: &str = "item/tool/requestUserInput";
+const MCP: &str = "mcpServer/elicitation/request";
 
 #[derive(Default)]
 struct Stream {
@@ -37,6 +38,7 @@ struct Stream {
     bytes: usize,
     events: VecDeque<(usize, Value)>,
     approvals: HashMap<Value, Value>,
+    mcp_errors: HashMap<String, String>,
     active_turn: Option<String>,
     disconnected: bool,
 }
@@ -190,9 +192,21 @@ impl Session {
             .get()
             .is_some_and(|id| msg["params"]["threadId"].as_str() == Some(id));
         let mut stream = self.stream.lock().unwrap();
+        if method == "mcpServer/startupStatus/updated" && msg.get("id").is_none() {
+            let p = &msg["params"];
+            if owned || p["threadId"].is_null() || self.thread_id.get().is_none() {
+                if let Some(name) = p["name"].as_str() {
+                    stream.mcp_errors.remove(name);
+                    if let Some(error) = p["error"].as_str().or_else(|| p["failureReason"].as_str()) {
+                        stream.mcp_errors.insert(name.into(), error.chars().take(1500).collect());
+                    }
+                }
+            }
+            return;
+        }
         if let Some(id) = msg.get("id") {
             if !owned
-                || !matches!(method, COMMAND | FILE | INPUT)
+                || !matches!(method, COMMAND | FILE | INPUT | MCP)
                 || stream.approvals.len() >= 32
                 || size > 512 * 1024
             {
@@ -269,6 +283,16 @@ fn validate_response(pending: &Value, result: &Value) -> Response {
         {
             Ok(json!({"decision":result["decision"]}))
         }
+        Some(MCP) => {
+            let action = result["action"].as_str().ok_or("缺少授权决定")?;
+            let content = match action {
+                "decline" | "cancel" => Value::Null,
+                "accept" if pending["params"]["mode"] == "url" => Value::Null,
+                "accept" if result["content"].is_object() => result["content"].clone(),
+                _ => return Err("无效的 MCP 回答".into()),
+            };
+            Ok(json!({"action":action,"content":content,"_meta":null}))
+        }
         Some(INPUT) => {
             let questions = pending["params"]["questions"]
                 .as_array()
@@ -323,6 +347,15 @@ fn model(request: &Value) -> Result<Option<&str>, String> {
         .ok_or_else(|| "模型名无效".into())
 }
 
+fn permission_params(mode: &str) -> Response {
+    match mode {
+        "inherit" => Ok(json!({})),
+        "read-only" | "workspace-write" => Ok(json!({"sandbox":mode,"approvalPolicy":"on-request"})),
+        "danger-full-access" => Ok(json!({"sandbox":mode,"approvalPolicy":"never"})),
+        _ => Err("不支持的工作区权限".into()),
+    }
+}
+
 fn open(project: &str, cwd: &str, request: &Value) -> Response {
     let resume = if request["threadId"].is_null() {
         None
@@ -334,13 +367,10 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
                 .ok_or("历史会话 ID 无效")?,
         )
     };
-    let sandbox = match request["sandbox"].as_str() {
-        Some("read-only") => "read-only",
-        None | Some("workspace-write") => "workspace-write",
-        _ => return Err("不支持的工作区权限".into()),
-    };
-    let mut params =
-        json!({"cwd":cwd,"model":model(request)?,"approvalPolicy":"on-request","sandbox":sandbox});
+    let mode = request["sandbox"].as_str().unwrap_or("workspace-write");
+    let mut params = permission_params(mode)?;
+    params["cwd"] = json!(cwd);
+    params["model"] = json!(model(request)?);
     let session_id = Uuid::new_v4().to_string();
     let reservation = resume.unwrap_or(&session_id).to_owned();
     {
@@ -381,7 +411,9 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
         let _ = chat.thread_id.set(id);
         let _ = chat
             .settings
-            .set(json!({"model":response["model"],"sandbox":response["sandbox"]}));
+            .set(json!({"model":response["model"],"sandbox":response["sandbox"],
+                "permissionMode":mode,"approvalPolicy":response["approvalPolicy"]}));
+        response["permissionMode"] = json!(mode);
         response["sessionId"] = json!(session_id);
         Ok((chat, response))
     })();
@@ -485,6 +517,37 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Resp
             .lock()
             .unwrap()
             .poll(request["after"].as_u64().unwrap_or_default()),
+        "mcpStatus" => {
+            let mut rows = Vec::new();
+            let mut cursor = Value::Null;
+            loop {
+                let page = chat.call("mcpServerStatus/list", json!({"threadId":id,"limit":100,"cursor":cursor}))?;
+                for server in page["data"].as_array().ok_or("MCP 状态格式异常")? {
+                    rows.push(json!({"name":server["name"],"state":server["runtimeStatus"],
+                        "error":server["toolsError"],"count":server["tools"].as_object().map(|t| t.len())}));
+                }
+                let next = &page["nextCursor"];
+                if next.is_null() { break; }
+                if next == &cursor || rows.len() > 10000 { return Err("MCP 分页异常".into()); }
+                cursor = next.clone();
+            }
+            let stream = chat.stream.lock().unwrap();
+            for (name, error) in &stream.mcp_errors {
+                if let Some(row) = rows.iter_mut().find(|row| row["name"] == name.as_str()) {
+                    if row["state"] != "connected" && row["error"].is_null() {
+                        row["error"] = json!(error);
+                    }
+                } else {
+                    rows.push(json!({"name":name,"state":"failed","error":error}));
+                }
+            }
+            Ok(json!(rows))
+        }
+        "mcpReload" => {
+            let _guard = chat.sending.try_lock().map_err(|_| "消息发送中")?;
+            if chat.stream.lock().unwrap().active_turn.is_some() { return Err("请等待回复完成".into()); }
+            chat.call("config/mcpServer/reload", Value::Null)
+        }
         "models" => chat.call("model/list", json!({"limit":100})),
         "send" => {
             let _guard = chat.sending.try_lock().map_err(|_| "消息发送中")?;
@@ -568,7 +631,13 @@ mod tests {
         assert!(validate_thread(&value, ".", Some("other")).is_err());
         value["turns"] = json!([{"status":"inProgress"}]);
         assert!(validate_thread(&value, ".", Some(&id)).is_err());
-        assert!(open("p", ".", &json!({"sandbox":"danger-full-access"})).is_err());
+        assert!(permission_params("unknown").is_err());
+        assert_eq!(permission_params("inherit").unwrap(), json!({}));
+        assert_eq!(permission_params("danger-full-access").unwrap(), json!({"sandbox":"danger-full-access","approvalPolicy":"never"}));
+        assert_eq!(permission_params("read-only").unwrap()["approvalPolicy"], "on-request");
+        let pending = json!({"method":MCP,"params":{"mode":"form"}});
+        assert!(validate_response(&pending,&json!({"action":"accept"})).is_err());
+        assert!(validate_response(&pending,&json!({"action":"accept","content":{}})).is_ok());
     }
 
     #[test]
@@ -630,6 +699,8 @@ mod tests {
         assert!(call("wrong", "poll").is_err());
         assert!(call("smoke", "turn/start").is_err());
         assert!(call("smoke", "models").unwrap()["data"].is_array());
+        assert!(call("smoke", "mcpStatus").unwrap().is_array());
+        call("smoke", "mcpReload").unwrap();
         chat.receive(
             json!({"method":"turn/started","params":{"threadId":"other"}}),
             50,

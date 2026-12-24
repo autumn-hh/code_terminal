@@ -11,7 +11,12 @@ export type Prompt = {
   id: string | number;
   method: string;
   params: {
-    itemId: string;
+    itemId?: string;
+    serverName?: string;
+    message?: string;
+    mode?: string;
+    url?: string;
+    requestedSchema?: { properties?: Record<string, unknown>; required?: string[] };
     reason?: string;
     command?: string;
     cwd?: string;
@@ -77,7 +82,7 @@ export function mergeTurn(state: Stream, turn: Turn): Stream {
 export function receive(state: Stream, event: ChatEvent): Stream {
   const { method, params: p } = event;
   if (!p || p.threadId !== state.threadId) return state;
-  if (event.id != null && p.itemId && !state.pending.some((q) => q.id === event.id)) {
+  if (event.id != null && (p.itemId || method === "mcpServer/elicitation/request") && !state.pending.some((q) => q.id === event.id)) {
     return {
       ...state,
       pending: [...state.pending, { method, id: event.id, params: { ...p, itemId: p.itemId } }],

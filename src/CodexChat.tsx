@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Box, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
-import { invoke, uploadAttachment } from "./tauriRuntime";
+import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
+import { McpPanel } from "./McpPanel";
 import { ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream";
@@ -38,6 +39,8 @@ function preference(key: string, value?: string) {
   }
 }
 type Snapshot = {
+  permissionMode?: string;
+  approvalPolicy?: string | object;
   effort?: string;
   sessionId: string;
   thread: { id: string; turns: Turn[] };
@@ -138,7 +141,11 @@ export function CodexChat({
       ? ["", "sonnet", "opus", "haiku"]
       : [];
   const missing = installed && !installed.includes(provider);
-  const [sandbox, setSandbox] = useState("workspace-write");
+  const desktop = isTauriRuntime();
+  const defaultMode = () => preference(base + ".permission") || (desktop ? "inherit" : "workspace-write");
+  const [sandbox, setSandbox] = useState(defaultMode);
+  const [effective, setEffective] = useState("");
+  const [mcpOpen, setMcpOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [offline, setOffline] = useState("");
@@ -176,15 +183,19 @@ export function CodexChat({
 
   function adopt(data: Snapshot) {
     const { sessionId, thread } = data;
+    const actual = data.sandbox.type;
+    const mode = data.permissionMode ?? (actual === "readOnly" ? "read-only" : "workspace-write");
+    const label = ({ readOnly: "只读", workspaceWrite: "工作区写入", dangerFullAccess: "完全访问" } as Record<string,string>)[actual] ?? actual;
+    setEffective(label + " · " + (data.approvalPolicy === "never" ? "免审批" : data.approvalPolicy === "on-request" ? "按需审批" : JSON.stringify(data.approvalPolicy ?? "默认")));
     connection.current = sessionId;
     cursor.current = data.cursor ?? 0;
     remember(key, {
       sessionId,
       threadId: thread.id,
-      sandbox: data.sandbox.type === "readOnly" ? "read-only" : "workspace-write",
+      sandbox: mode,
     });
     try {
-      localStorage.setItem(key + ".sandbox." + thread.id, data.sandbox.type);
+      localStorage.setItem(key + ".sandbox." + thread.id, mode);
     } catch {
       // Some WebViews disable persistent storage.
     }
@@ -196,7 +207,7 @@ export function CodexChat({
       active: data.activeTurnId,
     });
     if (codex || data.thread.turns?.length) setModel(data.model);
-    setSandbox(data.sandbox.type === "readOnly" ? "read-only" : "workspace-write");
+    setSandbox(mode);
     setOffline("");
     if (!codex) return;
     loadModels(sessionId);
@@ -252,7 +263,8 @@ export function CodexChat({
           const id = resume || saved?.threadId;
           let permission = saved && saved.threadId === id ? saved.sandbox : sandbox;
           try {
-            if (localStorage.getItem(key + ".sandbox." + id) === "readOnly") permission = "read-only";
+            const old = localStorage.getItem(key + ".sandbox." + id);
+            if (old) permission = old === "readOnly" ? "read-only" : old === "workspaceWrite" ? "workspace-write" : old;
           } catch {
             // Keep the current session permission.
           }
@@ -370,10 +382,29 @@ export function CodexChat({
     setStream(empty);
     setOffline("");
     setError("");
-    setSandbox("workspace-write");
+    setMcpOpen(false);
+    setSandbox(next === "codex" ? defaultMode() : "workspace-write");
     setBelow(false);
     setRetry((n) => n + 1);
     following.current = true;
+  }
+  function changePermission(mode: string) {
+    if (active || prompt || busy || mode === sandbox) return;
+    void run(async () => {
+      if (session) {
+        await call({ action: "close", sessionId: session });
+        remember(key);
+        connection.current = "";
+        setSession("");
+        try {
+          adopt(await call<Snapshot>({ action: "open", threadId, sandbox: mode }));
+        } catch (e) {
+          setOffline(String(e));
+          throw e;
+        }
+      } else setSandbox(mode);
+      preference(base + ".permission", mode);
+    });
   }
   function send() {
     if (missing || active || offline || prompt || (!draft.trim() && !paths.length)) return;
@@ -494,6 +525,7 @@ export function CodexChat({
             }
           />
         )}
+        {codex && mcpOpen && session && !prompt && <McpPanel key={session} sessionId={session} call={call} active={!!active || busy} close={() => setMcpOpen(false)} />}
         <div className="chat-editor">
           {!!paths.length && (
             <div className="chat-files">
@@ -609,16 +641,26 @@ export function CodexChat({
               }}
             />
             <span className="chat-spacer" aria-hidden="true" />
+            {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline} onClick={() => {
+              void run(async () => {
+                if (!session) adopt(await call<Snapshot>({ action: "open", sandbox }));
+                setMcpOpen(!mcpOpen);
+              });
+            }}>MCP</button>}
             {codex && (
               <ChatPicker
                 kind="permission"
                 label="对话权限"
                 value={sandbox}
-                caption={readOnly ? "只读" : "工作区写入"}
+                caption={session ? effective.split(" · ")[0] : sandbox === "inherit" ? "跟随本机" : sandbox === "danger-full-access" ? "完全访问" : readOnly ? "只读" : "工作区写入"}
                 icon={readOnly ? <Shield size={16} /> : <ShieldCheck size={16} />}
-                disabled={!!session || busy}
-                hint={session ? "当前权限已固定，可在新对话中更改" : "选择对话权限，连接后固定"}
+                disabled={!!active || !!prompt || busy || !!offline}
+                hint={session ? effective + "，切换会重新连接当前会话" : "选择权限，当前项目自动记忆"}
                 choices={[
+                  ...(desktop ? [
+                    { value: "inherit", label: "跟随本机", detail: "使用 Codex 本机配置", icon: <Shield size={16} /> },
+                    { value: "danger-full-access", label: "完全访问 · YOLO", detail: "关闭沙箱，命令无需审批", icon: <Zap size={16} /> },
+                  ] : []),
                   {
                     value: "workspace-write",
                     label: "工作区写入",
@@ -632,7 +674,7 @@ export function CodexChat({
                     detail: "仅查看文件，限制写入",
                   },
                 ]}
-                onChange={setSandbox}
+                onChange={changePermission}
               />
             )}
             {active ? (
