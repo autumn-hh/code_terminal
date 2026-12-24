@@ -1,11 +1,16 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Paperclip, ShieldCheck, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Box, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
 import { invoke, uploadAttachment } from "./tauriRuntime";
 import { ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream";
 import type { Project } from "./types";
+import { ChatPicker } from "./ChatPicker";
 import "./codexChat.css";
+
+function providerIcon(id: Provider) {
+  return <i aria-hidden="true" className={"chat-brand chat-brand-" + id} />;
+}
 
 const providers = { codex: "Codex", claude: "Claude Code", dsh: "DeepSeek Harness", grok: "Grok" };
 type Provider = keyof typeof providers;
@@ -111,6 +116,7 @@ export function CodexChat({
   const [draft, setDraft] = useState("");
   const [paths, setPaths] = useState<string[]>([]);
   const [model, setModel] = useState("");
+  const [loadingModels, setLoadingModels] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
   const selected = models.find((m) => m.model === model);
   const options = codex
@@ -193,11 +199,21 @@ export function CodexChat({
     setSandbox(data.sandbox.type === "readOnly" ? "read-only" : "workspace-write");
     setOffline("");
     if (!codex) return;
+    loadModels(sessionId);
+  }
+
+  function loadModels(sessionId: string) {
+    setLoadingModels(true);
     void call<{ data: Model[] }>({ action: "models", sessionId })
       .then((result) => {
         if (connection.current === sessionId) setModels(result.data.filter((m) => !m.hidden));
       })
-      .catch(() => setModels([]));
+      .catch(() => {
+        if (connection.current === sessionId) setModels([]);
+      })
+      .finally(() => {
+        if (connection.current === sessionId) setLoadingModels(false);
+      });
   }
 
   // Delay opening until after React StrictMode's throwaway mount.
@@ -346,6 +362,7 @@ export function CodexChat({
     if (session && codex && stream.turns.length) connection.current = "";
     preference(base + ".provider", next);
     setProvider(next);
+    setLoadingModels(false);
     setEffort(preference((next === "codex" ? base : base + "." + next) + ".effort"));
     setModel("");
     setModels([]);
@@ -395,6 +412,9 @@ export function CodexChat({
     });
   }
   const usage = stream.usage;
+  const modelCaption = model || "默认模型";
+  const canLoadModels = codex && !session && !threadId;
+  const readOnly = sandbox === "read-only";
   return (
     <section className="codex-chat" aria-label={name + " 对话"} hidden={!visible}>
       <div
@@ -524,87 +544,97 @@ export function CodexChat({
             />
             <button
               disabled={busy}
+              className="chat-add"
               title="添加文件路径"
               aria-label="添加文件"
               onClick={() => upload.current?.click()}
             >
-              <Paperclip size={17} />
+              <Plus size={19} />
             </button>
-            <select
-              aria-label="连接本机 CLI"
-              title="选择工作台主机上的 CLI，各自保留独立对话"
+            <ChatPicker
+              kind="provider"
+              label="连接本机 CLI"
               value={provider}
+              caption={provider === "dsh" ? "DSH" : name}
+              icon={providerIcon(provider)}
               disabled={busy || !!active}
-              onChange={(e) => changeProvider(e.target.value as Provider)}
-            >
-              {Object.entries(providers).map(([id, label]) => (
-                <option key={id} value={id} disabled={!!installed && !installed.includes(id)}>
-                  {label}
-                  {installed && !installed.includes(id) ? "（未安装）" : ""}
-                </option>
-              ))}
-            </select>
-            {codex && (
-              <>
-                <ShieldCheck size={15} />
-                <select
-                  aria-label="对话权限"
-                  value={sandbox}
-                  disabled={!!session || busy}
-                  title="会话开始后权限固定，额外操作需审批"
-                  onChange={(e) => setSandbox(e.target.value)}
-                >
-                  <option value="workspace-write">工作区写入</option>
-                  <option value="read-only">只读</option>
-                </select>
-              </>
-            )}
-            {codex && !session && !threadId ? (
-              <button
-                className="chat-model"
-                disabled={busy || !!offline}
-                title="连接 Codex 后选择模型"
-                onClick={() =>
-                  void run(async () => {
-                    adopt(await call<Snapshot>({ action: "open", sandbox }));
-                  })
-                }
-              >
-                默认模型 ▾
-              </button>
-            ) : (
-              <select
-                className="chat-model"
-                aria-label="模型"
-                title={model || "使用 " + name + " 默认模型"}
-                value={model}
-                disabled={busy || !!active || !available.length}
-                onChange={(e) => setModel(e.target.value)}
-              >
-                {[...new Set([model, ...available])].map((name) => (
-                  <option key={name} value={name}>
-                    {name || "默认模型"}
-                  </option>
-                ))}
-              </select>
-            )}
-            <select
-              aria-label="推理强度"
-              title="推理强度"
-              disabled={busy || !!active || !options.length}
-              value={chosen}
-              onChange={(e) => {
-                setEffort(e.target.value);
-                preference(key + ".effort", e.target.value);
+              choices={Object.entries(providers).map(([id, label]) => {
+                const unavailable = !!installed && !installed.includes(id);
+                return {
+                  value: id,
+                  label,
+                  icon: providerIcon(id as Provider),
+                  disabled: unavailable,
+                  detail: unavailable ? "主机未安装" : undefined,
+                };
+              })}
+              onChange={(id) => changeProvider(id as Provider)}
+            />
+            <span className="chat-divider" aria-hidden="true" />
+            <ChatPicker
+              kind="model"
+              label="模型"
+              value={model}
+              caption={modelCaption}
+              icon={<Box size={15} />}
+              searchable
+              loading={loadingModels || (canLoadModels && busy)}
+              disabled={!!active || !!offline || (!codex && !available.length) || (busy && !canLoadModels)}
+              onOpen={() => {
+                if (canLoadModels)
+                  void run(async () => adopt(await call<Snapshot>({ action: "open", sandbox })));
+                else if (codex && session && !models.length && !loadingModels) loadModels(session);
               }}
-            >
-              <option value="">强度 · {options.length ? "默认" : "跟随配置"}</option>
-              {options.map((level) => (
-                <option key={level} value={level}>
-                  强度 · {levels[level] ?? level}
-                </option>
-              ))}
-            </select>
+              hint={canLoadModels ? "连接 Codex 并选择模型，连接后权限固定" : modelCaption}
+              choices={[...new Set([model, ...available])].map((value) => ({
+                value,
+                label: value || "默认模型",
+              }))}
+              onChange={setModel}
+            />
+            <ChatPicker
+              kind="effort"
+              label="推理强度"
+              icon={<Zap size={15} fill={chosen ? "currentColor" : "none"} />}
+              caption={chosen ? (levels[chosen] ?? chosen) : options.length ? "默认强度" : "跟随配置"}
+              value={chosen}
+              disabled={busy || !!active || !options.length}
+              choices={[
+                { value: "", label: "默认强度" },
+                ...options.map((value) => ({ value, label: levels[value] ?? value })),
+              ]}
+              onChange={(value) => {
+                setEffort(value);
+                preference(key + ".effort", value);
+              }}
+            />
+            <span className="chat-spacer" aria-hidden="true" />
+            {codex && (
+              <ChatPicker
+                kind="permission"
+                label="对话权限"
+                value={sandbox}
+                caption={readOnly ? "只读" : "工作区写入"}
+                icon={readOnly ? <Shield size={16} /> : <ShieldCheck size={16} />}
+                disabled={!!session || busy}
+                hint={session ? "当前权限已固定，可在新对话中更改" : "选择对话权限，连接后固定"}
+                choices={[
+                  {
+                    value: "workspace-write",
+                    label: "工作区写入",
+                    icon: <ShieldCheck size={16} />,
+                    detail: "允许修改当前工作区文件",
+                  },
+                  {
+                    value: "read-only",
+                    label: "只读",
+                    icon: <Shield size={16} />,
+                    detail: "仅查看文件，限制写入",
+                  },
+                ]}
+                onChange={setSandbox}
+              />
+            )}
             {active ? (
               <button
                 className="chat-primary"

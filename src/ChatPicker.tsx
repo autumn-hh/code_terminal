@@ -1,0 +1,175 @@
+import { useId, useRef, useState, type ReactNode } from "react";
+import {
+  autoUpdate,
+  flip,
+  FloatingFocusManager,
+  FloatingPortal,
+  offset,
+  shift,
+  size,
+  useClick,
+  useDismiss,
+  useFloating,
+  useInteractions,
+  useRole,
+} from "@floating-ui/react";
+import { Check, ChevronDown, Search } from "lucide-react";
+
+type Choice = { value: string; label: string; icon?: ReactNode; detail?: string; disabled?: boolean };
+type Props = {
+  kind: string;
+  label: string;
+  value: string;
+  caption: string;
+  icon: ReactNode;
+  choices: Choice[];
+  disabled?: boolean;
+  searchable?: boolean;
+  loading?: boolean;
+  hint?: string;
+  onOpen?: () => void;
+  onChange: (value: string) => void;
+};
+
+export function ChatPicker({
+  kind,
+  label,
+  value,
+  caption,
+  icon,
+  choices,
+  disabled,
+  searchable,
+  loading,
+  hint,
+  onOpen,
+  onChange,
+}: Props) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const titleId = useId();
+  const search = useRef<HTMLInputElement>(null);
+  const { refs, floatingStyles, context } = useFloating({
+    open,
+    onOpenChange(next) {
+      setOpen(next);
+      setQuery("");
+      if (next) onOpen?.();
+    },
+    placement: kind === "permission" ? "top-end" : "top-start",
+    strategy: "fixed",
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(9),
+      flip({ padding: 10 }),
+      shift({ padding: 10 }),
+      size({
+        padding: 10,
+        apply({ availableHeight, elements }) {
+          elements.floating.style.maxHeight = Math.max(0, Math.min(360, availableHeight)) + "px";
+        },
+      }),
+    ],
+  });
+  const { getReferenceProps, getFloatingProps } = useInteractions([
+    useClick(context, { enabled: !disabled }),
+    useDismiss(context),
+    useRole(context),
+  ]);
+  const results = choices.filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase()));
+  function choose(option: Choice) {
+    if (option.disabled || loading) return;
+    onChange(option.value);
+    setOpen(false);
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className={"chat-picker chat-" + kind}
+        ref={refs.setReference}
+        disabled={disabled}
+        aria-label={label + "，" + caption}
+        title={hint || label + " · " + caption}
+        {...getReferenceProps()}
+      >
+        {icon}
+        <span>{caption}</span>
+        {!disabled && <ChevronDown size={13} className="chat-caret" />}
+      </button>
+      {open && (
+        <FloatingPortal root={refs.domReference.current?.closest<HTMLElement>(".codex-chat")}>
+          <FloatingFocusManager context={context} modal={false} initialFocus={searchable ? search : 0}>
+            <div
+              ref={refs.setFloating}
+              className="chat-picker-panel"
+              style={floatingStyles}
+              aria-labelledby={titleId}
+              {...getFloatingProps({
+                onKeyDown(event) {
+                  if (event.nativeEvent.isComposing) return;
+                  const rows = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"),
+                  );
+                  if (!rows.length) return;
+                  if (event.key === "Enter" && event.target === search.current) {
+                    event.preventDefault();
+                    rows[0].click();
+                    return;
+                  }
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  event.preventDefault();
+                  const at = rows.indexOf(document.activeElement as HTMLButtonElement);
+                  if (at === 0 && event.key === "ArrowUp" && search.current) {
+                    search.current.focus();
+                    return;
+                  }
+                  const next = event.key === "ArrowDown" ? at + 1 : at <= 0 ? rows.length - 1 : at - 1;
+                  rows[next % rows.length].focus();
+                },
+              })}
+            >
+              <div className="chat-picker-heading" id={titleId}>
+                {label}
+              </div>
+              {searchable && (
+                <label className="chat-picker-search">
+                  <Search size={15} />
+                  <input
+                    ref={search}
+                    aria-label="搜索模型"
+                    placeholder="搜索模型"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </label>
+              )}
+              <div className="chat-picker-list">
+                {loading || !results.length ? (
+                  <div role="status">{loading ? "正在加载模型…" : "没有匹配的模型"}</div>
+                ) : (
+                  results.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      disabled={item.disabled}
+                      aria-pressed={item.value === value}
+                      onClick={() => choose(item)}
+                    >
+                      {item.icon}
+                      <span>
+                        {item.label}
+                        {item.detail && <small>{item.detail}</small>}
+                      </span>
+                      {item.value === value && <Check size={16} strokeWidth={2.3} />}
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          </FloatingFocusManager>
+        </FloatingPortal>
+      )}
+    </>
+  );
+}
