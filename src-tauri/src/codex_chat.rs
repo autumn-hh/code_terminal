@@ -17,6 +17,8 @@ use uuid::Uuid;
 
 #[path = "claude_chat.rs"]
 mod claude_chat;
+#[path = "claude_history.rs"]
+mod claude_history;
 #[path = "claude_cli.rs"]
 mod claude_cli;
 
@@ -463,6 +465,8 @@ pub(crate) fn close_project(project_id: &str) {
 pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Response {
     let cwd = cwd.to_str().ok_or("项目路径无效")?;
     let action = request["action"].as_str().ok_or("缺少对话操作")?;
+    if action == "claudeHistory" { return Ok(claude_history::list(cwd)); }
+    if action == "claudeModels" { return Ok(claude_history::models(cwd)); }
     if action == "providers" {
         return Ok(json!(["codex", "claude", "dsh", "grok"]
             .into_iter()

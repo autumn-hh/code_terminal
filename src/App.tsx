@@ -748,8 +748,18 @@ export function App() {
     setLoadingCodexSessionProjectIds((current) => new Set(current).add(key));
     setCodexSessionErrors((current) => ({ ...current, [key]: null }));
     try {
-      const sessions = await codexSessionCache.load(project, () =>
-        invoke<CodexSessionSummary[]>("list_codex_sessions", { projectId: project.id }), true);
+      const [codex, claude] = await Promise.allSettled([
+        codexSessionCache.load(project, () => invoke<CodexSessionSummary[]>("list_codex_sessions", { projectId: project.id }), true),
+        invoke<CodexSessionSummary[]>("codex_chat", { projectId: project.id, request: { action: "claudeHistory", provider: "claude" } }),
+      ]);
+      const sessions = [
+        ...(codex.status === "fulfilled" ? codex.value : codexSessionCache.get(project) ?? []),
+        ...(claude.status === "fulfilled" ? claude.value : []),
+      ].sort((a, b) => b.updatedAt - a.updatedAt);
+      if (codex.status === "rejected" || claude.status === "rejected") {
+        const reason = codex.status === "rejected" ? codex.reason : claude.status === "rejected" ? claude.reason : "";
+        setCodexSessionErrors((current) => ({ ...current, [key]: String(reason) }));
+      }
       setCodexSessionsByProject((current) => ({ ...current, [key]: sessions }));
     } catch (err) {
       setCodexSessionErrors((current) => ({ ...current, [key]: String(err) }));
@@ -772,7 +782,7 @@ export function App() {
     await setActive(projectId);
   }
 
-  function openChat(projectId: string, threadId?: string, title?: string) {
+  function openChat(projectId: string, threadId?: string, title?: string, provider?: ChatTarget["provider"]) {
     const status = chatStates[projectId];
     if (status?.busy && (!threadId || threadId !== status.threadId)) {
       setError(chatBlocked);
@@ -787,7 +797,7 @@ export function App() {
     if (threadId && threadId === status?.threadId) return;
     setChatTargets((prev) => ({
       ...prev,
-      [projectId]: { projectId, threadId, title, serial: (prev[projectId]?.serial ?? 0) + 1 },
+      [projectId]: { projectId, threadId, title, provider, serial: (prev[projectId]?.serial ?? 0) + 1 },
     }));
     setChatStates((prev) => ({ ...prev, [projectId]: { busy: false, pending: false, threadId } }));
   }
@@ -1640,13 +1650,15 @@ export function App() {
                               }`}
                               type="button"
                               title={`${session.title}\n${session.cwd}`}
-                              onClick={() => void resumeCodexSession(project.id, session.id, session.title, terminalMode)}
+                              onClick={() => session.provider === "claude"
+                                ? openChat(project.id, session.id, session.title, "claude")
+                                : void resumeCodexSession(project.id, session.id, session.title, terminalMode)}
                             >
                               <MessageSquare size={13} />
-                              <span>{session.title}</span>
+                              <span>{session.provider === "claude" && "Claude · "}{session.title}</span>
                               <small>{formatRelativeTime(session.updatedAt)}前</small>
                             </button>
-                            {!isTauriRuntime() && <CopySessionLink projectId={project.id}
+                            {!isTauriRuntime() && session.provider !== "claude" && <CopySessionLink projectId={project.id}
                               sessionId={session.id} title={session.title} />}
                           </div>
                         ))}
@@ -1995,7 +2007,7 @@ export function App() {
                         ...prev,
                         [project.id]: {
                           ...chat, projectId: project.id, serial: chat?.serial ?? 0,
-                          provider: status.provider, threadId: status.threadId ?? chat?.threadId,
+                          provider: status.provider, threadId: status.threadId,
                         },
                       }));
                     }

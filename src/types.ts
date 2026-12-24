@@ -27,6 +27,7 @@ export interface DirectoryListing {
 }
 
 export interface CodexSessionSummary {
+  provider?: "claude" | "codex";
   id: string;
   title: string;
   cwd: string;

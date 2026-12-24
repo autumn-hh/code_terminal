@@ -80,15 +80,27 @@ pub(super) fn request(
     action: &str,
     r: &Value,
 ) -> Response {
+    let history = if action == "open" && provider == "claude" && !r["threadId"].is_null() {
+        let id = Uuid::parse_str(r["threadId"].as_str().unwrap_or_default()).map_err(|_| "Claude 会话 ID 无效")?.to_string();
+        Some((id.clone(), super::claude_history::restore(cwd, &id)?))
+    } else { None };
     let mut all = registry().lock().unwrap();
     if action == "open" {
-        if !r["threadId"].is_null() {
+        if history.is_none() && !r["threadId"].is_null() {
             return Err("CLI 会话已过期，请新建对话或在终端恢复".into());
+        }
+        if let Some((id, _)) = &history {
+            if let Some(chat) = all.get_mut(id) {
+                if chat.provider != provider || chat.project != project || chat.cwd != cwd { return Err("会话不属于当前项目".into()); }
+                chat.accessed = Instant::now();
+                return Ok(chat.snapshot(id));
+            }
         }
         if all.len() >= MAX_SESSIONS {
             return Err("CLI 会话已达上限".into());
         }
-        let id = Uuid::new_v4().to_string();
+        let resume = history.is_some();
+        let (id, mut data) = history.unwrap_or_else(|| (Uuid::new_v4().to_string(), json!({})));
         let chat = Chat {
             provider: provider.into(),
             native_id: id.clone(),
@@ -96,11 +108,11 @@ pub(super) fn request(
             cwd: cwd.into(),
             accessed: Instant::now(),
             stream: Stream::default(),
-            turns: vec![],
+            turns: data["turns"].as_array_mut().map(std::mem::take).unwrap_or_default(),
             partial: String::new(),
-            model: String::new(),
+            model: data["model"].as_str().unwrap_or_default().into(),
             effort: String::new(),
-            resume: false,
+            resume,
             cancel: Arc::default(),
         };
         let data = chat.snapshot(&id);

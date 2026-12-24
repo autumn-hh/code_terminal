@@ -121,6 +121,7 @@ export function CodexChat({
   const [model, setModel] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
   const [models, setModels] = useState<Model[]>([]);
+  const [claudeModels, setClaudeModels] = useState<Record<string, string>>({});
   const selected = models.find((m) => m.model === model);
   const options = codex
     ? (selected?.supportedReasoningEfforts?.map((e) => e.reasoningEffort) ?? [
@@ -168,15 +169,23 @@ export function CodexChat({
       .catch(() => {});
   }, []);
   const active = stream.active;
+  useEffect(() => {
+    if (provider !== "claude") return;
+    let gone = false;
+    void call<Record<string,string>>({ action: "claudeModels" })
+      .then((labels) => { if (!gone) setClaudeModels(labels); })
+      .catch(() => { if (!gone) setClaudeModels({}); });
+    return () => { gone = true; };
+  }, [provider, project.id]);
   const prompt = stream.pending[0];
-  const threadId = stream.threadId || (codex ? target?.threadId : undefined) || "";
+  const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
   const live = useRef(false);
   live.current = !!active || busy;
   useEffect(() => {
     current.current.onStatus({
       provider,
       busy: !!active || busy,
-      threadId: codex ? threadId : undefined,
+      threadId: codex || provider === "claude" ? threadId : undefined,
       pending: !!prompt,
     });
   }, [active, busy, threadId, prompt, provider]);
@@ -318,7 +327,9 @@ export function CodexChat({
           cursor.current = result.cursor;
           if (result.events.length) {
             setStream((prev) => result.events.reduce(receive, prev));
-            if (codex && result.events.some((e) => e.method === "turn/completed")) current.current.onFinish();
+            if ((codex || provider === "claude") && result.events.some((e) =>
+              e.method === "turn/completed" || (provider === "claude" && e.method === "turn/started")
+            )) current.current.onFinish();
             delay = result.events.length >= 256 ? 0 : 120;
           }
         }
@@ -447,7 +458,9 @@ export function CodexChat({
     });
   }
   const usage = stream.usage;
-  const modelCaption = model || "默认模型";
+  const modelName = (value: string) => provider === "claude" && claudeModels[value]
+    ? (value ? "" : "默认 · ") + claudeModels[value] : value || "默认模型";
+  const modelCaption = modelName(model);
   const canLoadModels = codex && !session && !threadId;
   const readOnly = sandbox === "read-only";
   return (
@@ -464,7 +477,7 @@ export function CodexChat({
         <div className="chat-column">
           {!stream.turns.length && !offline && (
             <div className="chat-empty">
-              <h2>{busy ? "正在连接 " + name + "…" : (codex && target?.title) || "今天想做什么？"}</h2>
+              <h2>{busy ? "正在连接 " + name + "…" : (threadId && target?.title) || "今天想做什么？"}</h2>
               <span title={project.path}>{project.name}</span>
             </div>
           )}
@@ -624,7 +637,8 @@ export function CodexChat({
               hint={canLoadModels ? "连接 Codex 并选择模型，连接后权限固定" : modelCaption}
               choices={[...new Set([model, ...available])].map((value) => ({
                 value,
-                label: value || "默认模型",
+                label: modelName(value),
+                detail: provider === "claude" && value && claudeModels[value] ? value : undefined,
               }))}
               onChange={setModel}
             />
