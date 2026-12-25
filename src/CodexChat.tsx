@@ -5,6 +5,7 @@ import { McpPanel } from "./McpPanel";
 import { ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream";
+import { paneKey, type Pane } from "./chatPanes";
 import type { Project } from "./types";
 import { ChatPicker } from "./ChatPicker";
 import "./codexChat.css";
@@ -30,6 +31,7 @@ type Model = {
   supportedReasoningEfforts?: { reasoningEffort: string }[];
   defaultReasoningEffort?: string;
 };
+const catalogs = new Map<string, Promise<{ data: Model[] }>>();
 function preference(key: string, value?: string) {
   try {
     if (value !== undefined) localStorage.setItem(key, value);
@@ -119,6 +121,7 @@ function remember(key: string, value?: Connection) {
 }
 
 export function CodexChat({
+  pane,
   project,
   target,
   visible,
@@ -126,6 +129,7 @@ export function CodexChat({
   onFinish,
   onTerminal,
 }: {
+  pane: Pane;
   project: Project;
   target?: ChatTarget;
   visible: boolean;
@@ -133,7 +137,8 @@ export function CodexChat({
   onFinish: () => void;
   onTerminal: (threadId: string) => void;
 }) {
-  const base = "code-terminal.chat." + project.id;
+  const catalog = "code-terminal.chat." + project.id;
+  const base = "code-terminal.chat." + paneKey(project.id, pane);
   const [provider, setProvider] = useState<Provider>(() => {
     const saved = preference(base + ".provider");
     return (
@@ -147,7 +152,7 @@ export function CodexChat({
   const codex = provider === "codex";
   const gemini = provider === "gemini";
   const hasHistory = codex || provider === "claude" || gemini;
-  const [geminiModels, setGeminiModels] = useState(() => cachedGeminiModels(base));
+  const [geminiModels, setGeminiModels] = useState(() => cachedGeminiModels(catalog));
   const [approvalMode, setApprovalMode] = useState("default");
   const name = providers[provider];
   const key = codex ? base : base + "." + provider;
@@ -158,10 +163,10 @@ export function CodexChat({
   const [paths, setPaths] = useState<string[]>([]);
   const [model, setModel] = useState("");
   const [loadingModels, setLoadingModels] = useState(false);
-  const [models, setModels] = useState<Model[]>(() => cachedModels(base));
+  const [models, setModels] = useState<Model[]>(() => cachedModels(catalog));
   const catalogRequest = useRef(0);
   const refreshed = useRef(0);
-  const [claudeModels, setClaudeModels] = useState(() => cachedClaudeLabels(base));
+  const [claudeModels, setClaudeModels] = useState(() => cachedClaudeLabels(catalog));
   const selected = codex ? models.find((m) => m.model === model) : undefined;
   const options = codex
     ? (selected?.supportedReasoningEfforts?.map((e) => e.reasoningEffort) ?? [
@@ -213,7 +218,7 @@ export function CodexChat({
     geminiRefreshed.current = Date.now();
     void call<string[]>({ action: "geminiModels", provider: "gemini" })
       .then((rows) => {
-        preference(base + ".gemini.catalog", JSON.stringify(rows));
+        preference(catalog + ".gemini.catalog", JSON.stringify(rows));
         setGeminiModels(rows);
       })
       .catch(() => { geminiRefreshed.current = 0; });
@@ -230,7 +235,7 @@ export function CodexChat({
     void call<Record<string,string>>({ action: "claudeModels", provider: "claude" })
       .then((labels) => {
         if (gone) return;
-        preference(base + ".claude.labels", JSON.stringify(labels));
+        preference(catalog + ".claude.labels", JSON.stringify(labels));
         setClaudeModels(labels);
       })
       .catch(() => { /* Keep the last known labels when the host is unavailable. */ });
@@ -284,7 +289,13 @@ export function CodexChat({
   function loadModels(sessionId?: string) {
     const requestId = ++catalogRequest.current;
     setLoadingModels(true);
-    void call<{ data: Model[] }>(sessionId ? { action: "models", sessionId } : { action: "modelCatalog" })
+    // The host allows one catalog prefetch at a time. Both panes can await it.
+    let request = sessionId ? call<{ data: Model[] }>({ action: "models", sessionId }) : catalogs.get(catalog);
+    if (!request) {
+      request = call<{ data: Model[] }>({ action: "modelCatalog" }).finally(() => catalogs.delete(catalog));
+      catalogs.set(catalog, request);
+    }
+    void request
       .then((result) => {
         if (catalogRequest.current !== requestId) return;
         const rows = result.data.filter((m) => !m.hidden).map(({ model, hidden, supportedReasoningEfforts, defaultReasoningEffort }) =>
@@ -292,7 +303,7 @@ export function CodexChat({
         if (!rows.length) return;
         setModels(rows);
         refreshed.current = Date.now();
-        preference(base + ".catalog", JSON.stringify(rows));
+        preference(catalog + ".catalog", JSON.stringify(rows));
       })
       .catch((e) => {
         if (catalogRequest.current === requestId && !models.length && sessionId) setError(String(e));
@@ -311,9 +322,20 @@ export function CodexChat({
   // Delay opening until after React StrictMode's throwaway mount.
   useEffect(() => {
     let gone = false;
-    const saved = cached(key);
     const resume = threadId;
+    const otherKey = "code-terminal.chat." + paneKey(project.id, pane === 0 ? 1 : 0) + (codex ? "" : "." + provider);
     const timer = window.setTimeout(async () => {
+      let saved = cached(key);
+      // Reuse an inactive provider's connection if its history was opened in this pane.
+      const other = resume ? cached(otherKey) : null;
+      if (other && other.threadId === resume) {
+        remember(otherKey);
+        if (saved && saved.sessionId !== other.sessionId) {
+          void call({ action: "close", sessionId: saved.sessionId }).catch(() => {});
+        }
+        saved = other;
+        remember(key, other);
+      }
       if (!resume && (!saved || (!retry && target?.serial && !target.provider))) {
         if (saved && !retry && target?.serial && !target.provider) {
           remember(key);
@@ -514,7 +536,7 @@ export function CodexChat({
       setDraft("");
       setPaths([]);
       bottom();
-      input.current?.focus();
+      if (input.current?.closest(".is-selected")) input.current.focus();
     });
   }
   function attach(files: File[]) {

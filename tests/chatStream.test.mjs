@@ -2,6 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeTurn, receive } from "../.test-dist/chatStream.js";
 
+import { paneKey, projectChats } from "../.test-dist/chatPanes.js";
+
+test("chat panes isolate projects and focus an existing thread by provider", () => {
+  assert.equal(paneKey("p", 0), "p");
+  const states = {
+    [paneKey("p", 0)]: { provider: "codex", threadId: "same", busy: false, pending: false },
+    [paneKey("p", 1)]: { provider: "gemini", threadId: "same", busy: true, pending: true },
+  };
+  const chats = projectChats(states, "p");
+  assert.equal(chats.find("same"), 0);
+  assert.equal(chats.find("same", "gemini"), 1);
+  assert.equal(chats.find("same", "claude"), undefined);
+  assert.equal(chats.find(), undefined);
+  assert.equal(chats.busy, true);
+  assert.equal(chats.pending, true);
+  assert.equal(projectChats(states, "other").busy, false);
+});
+
 const initial = { threadId: "thread", turns: [], pending: [] };
 
 test("MCP requests without itemId stay scoped, deduplicated and resolvable", () => {
