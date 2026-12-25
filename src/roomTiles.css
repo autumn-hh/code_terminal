@@ -1,0 +1,52 @@
+.room-tiles {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 10px;
+  overflow: auto;
+}
+.room-tile-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(260px, 1fr));
+  grid-auto-rows: minmax(154px, 1fr);
+  min-height: 0;
+  gap: 8px;
+  overflow: auto;
+}
+.room-tile-grid[data-count="1"] { grid-template-columns: minmax(0, 1fr); }
+.room-tile-grid[data-count="3"] > [data-leading=true] { grid-row: span 2; }
+.room-restore { align-self: flex-start; margin-bottom: 6px; }
+.room-tile-grid[data-count="5"] { grid-template-columns: repeat(6, minmax(84px, 1fr)); }
+.room-tile-grid[data-count="5"] > * { grid-column: span 2; }
+.room-tile-grid[data-count="5"] > :nth-child(n+4) { grid-column: span 3; }
+@container room (max-width: 760px) {
+  .room-tile-grid[data-count] { grid-template-columns: minmax(0, 1fr); }
+  .room-tile-grid[data-count] > .room-tile:nth-child(n) { grid-column: auto; grid-row: auto; }
+}
+.room-tile:not([hidden]) {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--terminal-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.room-tile > header {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--terminal-border);
+  background: color-mix(in srgb, var(--terminal-fg) 4%, var(--terminal-bg));
+}
+.room-tile > header div { flex: 1; min-width: 0; }
+.room-tile > header :is(strong, small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-tile > header small { color: var(--terminal-muted); }
+.room-tile > header > small { max-width: 34%; white-space: normal; overflow-wrap: anywhere; }
+.room-tile > header button { flex: none; padding: 6px; }
+.room-tile .room-log { padding: 10px 12px; }
+.room-tile[data-active="true"], .room-main button[aria-pressed="true"] { border-color: var(--terminal-accent); }
+.room-main button[aria-pressed="true"] { background: color-mix(in srgb, var(--terminal-accent) 15%, var(--terminal-bg)); }

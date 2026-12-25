@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, MessagesSquare, Plus, Users } from "lucide-react";
+import { ArrowUp, LayoutGrid, MessagesSquare, Plus, Users } from "lucide-react";
+import { RoomTiles } from "./RoomTiles";
 import { RoomMembers } from "./RoomMembers";
 import { RoomMemory } from "./RoomMemory";
 import { RoomTemplates } from "./RoomTemplates";
@@ -32,8 +33,21 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const key = "code-terminal.rooms.v1." + projectId;
   const [rooms, setRooms] = useState<Room[]>(() => {
     const saved = readRooms(key);
+    // Resolve pre-tile history before a member can be renamed.
+    for (const savedRoom of saved) {
+      for (const post of savedRoom.posts) {
+        if (post.provider && !post.memberId) {
+          post.memberId = savedRoom.members.find(m => m.provider === post.provider && m.name === post.name)?.id;
+        }
+      }
+    }
     return saved.length ? saved : [createRoom(seeds)];
   });
+  const layoutKey = "code-terminal.room-layout.v1." + projectId;
+  const [tiled, setTiled] = useState(() => {
+    try { return localStorage.getItem(layoutKey) === "tiles"; } catch { return false; }
+  });
+  const composer = useRef<HTMLTextAreaElement>(null);
   const room = rooms[0];
   const memoryKey = "code-terminal.room-memory.v1." + projectId;
   const [memoryEnabled, setMemoryEnabled] = useState(() => {
@@ -73,7 +87,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   }, [rooms, key]);
   useEffect(() => {
     if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [room, partial, job]);
+  }, [room, partial, job, tiled]);
 
   function publishIndependent() {
     const jobs = queue.filter(j => j.phase === "independent");
@@ -145,7 +159,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           text => { if (!signal.aborted) setPartial(text); }, memories ?? []);
         if (signal.aborted) return;
         if (!output.trim()) throw new Error("未收到文字回复，请检查模型配置。");
-        update({ posts: [...room.posts, { name: speaker.name, role: speaker.role,
+        update({ posts: [...room.posts, { memberId: speaker.id, name: speaker.name, role: speaker.role,
           provider: speaker.provider, text: output, summary: job.summary, stage }] });
         setQueue(advance(room, queue, output, votes.current));
       } catch (err) {
@@ -209,6 +223,11 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
       <section className="room-main" aria-label="项目聊天室">
         <header className="room-bar">
           <button aria-expanded={membersOpen} onClick={() => setMembersOpen(!membersOpen)}><Users size={15}/>成员</button>
+          <button aria-pressed={tiled} title={tiled ? "切回完整时间线" : "按成员分屏显示同一场讨论"} onClick={() => {
+            follow.current = true;
+            setTiled(!tiled);
+            try { localStorage.setItem(layoutKey, tiled ? "timeline" : "tiles"); } catch { /* Session only */ }
+          }}><LayoutGrid size={15}/>成员分屏</button>
           <select aria-label="历史讨论" value={room.id} disabled={locked || !!draft}
             onChange={e => select(rooms.find(r => r.id === e.target.value)!)}>
             {rooms.map((r,i) => <option key={r.id} value={r.id}>{r.posts[0]?.text.slice(0,42) || "新讨论 " + (rooms.length-i)}</option>)}
@@ -218,6 +237,9 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           <RoomMemory key={room.id} room={room} sessions={sessions} enabled={memoryEnabled} disabled={locked} onChange={changeMemory} />
           <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : "只读讨论 · 本地保存"}</small>
         </header>
+        {tiled ? <RoomTiles key={room.id} room={room} queue={queue} partial={partial} paused={paused}
+          hasDraft={id => sessions.hasDraft(id)} recipient={recipient}
+          onRecipient={id => { setRecipient(id); composer.current?.focus(); }} /> :
         <div className="room-log chat-messages" ref={log} onScroll={e => {
           const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
         }}>
@@ -230,7 +252,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           {parallel && <p className="room-progress" role="status">独立分析已完成 {completed}/{room.members.length}，首轮结束后统一展示。</p>}
           {speaker && !paused && !parallel && <article className="room-answer"><strong><i className={"chat-brand chat-brand-" + speaker.provider}/>{speaker.name}</strong>
             <MessageBody text={partial || "正在思考…"}/></article>}
-        </div>
+        </div>}
         <footer className="room-compose">
           {memoryNotice && <small className="room-progress" role="status">{memoryNotice}</small>}
           {notice && <small className="room-progress" role="status">{notice}</small>}
@@ -267,7 +289,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             <small>全员计划最多 {Math.min(room.maxSpeeches ?? Infinity, rounds * room.members.length + Number(room.summarize))} 次 · 重试计次，暂停计时</small>
           </div>}
           {smart && locked && <small className="room-progress">已安排 {used}{room.maxSpeeches ? " / " + room.maxSpeeches : ""} 次发言{room.maxMinutes && budget.current ? " · 截止 " + new Date(budget.current.deadline).toLocaleTimeString() : ""}</small>}
-          <textarea aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : "输入讨论主题，或 @成员名 单独提问"}
+          <textarea ref={composer} aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : "输入讨论主题，或 @成员名 单独提问"}
             value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
             }}/>

@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Box, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Box, Plus, ShieldCheck, Shield, Zap, Square, UserRound, X } from "lucide-react";
+import { builtins, parseRoles } from "./roomRoles";
 import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
 import { ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream";
-import { paneKey, type Pane } from "./chatPanes";
+import { paneKey, panes, type Pane } from "./chatPanes";
 import type { Project } from "./types";
 import { ChatPicker } from "./ChatPicker";
 import "./codexChat.css";
@@ -100,6 +101,8 @@ export interface ChatTarget {
   initialModel?: string;
 }
 export interface ChatStatus {
+  occupied?: boolean;
+  role?: string;
   model?: string;
   hasDraft?: boolean;
   provider?: Provider;
@@ -143,6 +146,14 @@ export function CodexChat({
 }) {
   const catalog = "code-terminal.chat." + project.id;
   const base = "code-terminal.chat." + paneKey(project.id, pane);
+  const [roleName, setRoleName] = useState(() => preference(base + ".role"));
+  function readRoles() {
+    try { return [...builtins, ...parseRoles(preference("code-terminal.room-roles.v1." + project.id) || "[]")]; }
+    catch { return builtins; }
+  }
+  const [roles, setRoles] = useState(readRoles);
+  useEffect(() => { if (visible) setRoles(readRoles()); }, [visible, project.id]);
+  const role = roles.find(item => item.role === roleName);
   const [provider, setProvider] = useState<Provider>(() => {
     const saved = preference(base + ".provider");
     return (
@@ -252,12 +263,12 @@ export function CodexChat({
   live.current = !!active || busy;
   useEffect(() => {
     current.current.onStatus({
-      provider, model, hasDraft,
+      provider, model, hasDraft, occupied: !!threadId || !!session, role: role?.role,
       busy: !!active || busy,
       threadId: hasHistory ? threadId : undefined,
       pending: !!prompt,
     });
-  }, [active, busy, threadId, prompt, provider, model, hasDraft]);
+  }, [active, busy, threadId, prompt, provider, model, hasDraft, session, role?.role]);
 
   function adopt(data: Snapshot) {
     const { sessionId, thread } = data;
@@ -294,7 +305,7 @@ export function CodexChat({
   function loadModels(sessionId?: string) {
     const requestId = ++catalogRequest.current;
     setLoadingModels(true);
-    // The host allows one catalog prefetch at a time. Both panes can await it.
+    // The host allows one catalog prefetch at a time. All panes can await it.
     let request = sessionId ? call<{ data: Model[] }>({ action: "models", sessionId }) : catalogs.get(catalog);
     if (!request) {
       request = call<{ data: Model[] }>({ action: "modelCatalog" }).finally(() => catalogs.delete(catalog));
@@ -328,18 +339,23 @@ export function CodexChat({
   useEffect(() => {
     let gone = false;
     const resume = threadId;
-    const otherKey = "code-terminal.chat." + paneKey(project.id, pane === 0 ? 1 : 0) + (codex ? "" : "." + provider);
     const timer = window.setTimeout(async () => {
       let saved = cached(key);
       // Reuse an inactive provider's connection if its history was opened in this pane.
-      const other = resume ? cached(otherKey) : null;
-      if (other && other.threadId === resume) {
-        remember(otherKey);
-        if (saved && saved.sessionId !== other.sessionId) {
-          void call({ action: "close", sessionId: saved.sessionId }).catch(() => {});
+      if (resume && saved?.threadId !== resume) {
+        for (const candidate of panes) {
+          if (candidate === pane) continue;
+          const otherKey = "code-terminal.chat." + paneKey(project.id, candidate) + (codex ? "" : "." + provider);
+          const other = cached(otherKey);
+          if (other?.threadId !== resume) continue;
+          remember(otherKey);
+          if (saved && saved.sessionId !== other.sessionId) {
+            void call({ action: "close", sessionId: saved.sessionId }).catch(() => {});
+          }
+          saved = other;
+          remember(key, other);
+          break;
         }
-        saved = other;
-        remember(key, other);
       }
       if (!resume && (!saved || (!retry && target?.serial && (!target.provider || target.initialDraft)))) {
         if (saved && !retry && target?.serial && (!target.provider || target.initialDraft)) {
@@ -524,7 +540,8 @@ export function CodexChat({
         adopt(data);
         sessionId = data.sessionId;
       }
-      const text = [draft, ...paths].filter(Boolean).join("\n");
+      const instruction = role && !active ? "本轮角色：" + role.role + "\n" + role.rolePrompt + "\n" : "";
+      const text = [instruction, draft, ...paths].filter(Boolean).join("\n");
       if (active) {
         await call({ action: "steer", sessionId, text, turnId: active });
       } else {
@@ -756,6 +773,12 @@ export function CodexChat({
                 preference(key + ".effort", value);
               }}
             />
+            <ChatPicker kind="persona" label="当前窗口角色" value={role?.role ?? ""}
+              caption={role?.role || "角色"} icon={<UserRound size={15} />} searchable
+              disabled={busy || !!active} onOpen={() => setRoles(readRoles())}
+              choices={[{ value: "", label: "无角色", detail: "直接发送原消息" },
+                ...roles.map(item => ({ value: item.role, label: item.role, detail: item.rolePrompt }))]}
+              onChange={value => { setRoleName(value); preference(base + ".role", value); }} />
             <span className="chat-spacer" aria-hidden="true" />
             {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline} onClick={() => {
               void run(async () => {

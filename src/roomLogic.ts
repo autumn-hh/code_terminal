@@ -1,7 +1,7 @@
 import { builtin } from "./roomRoles.js";
 
 export type Member = { id: string; name: string; provider: string; model: string; role: string; rolePrompt?: string };
-export type Post = { name: string; text: string; provider?: string; role?: string; summary?: boolean; stage?: string };
+export type Post = { memberId?: string; name: string; text: string; provider?: string; role?: string; summary?: boolean; stage?: string };
 export type ProjectMemory = { id: string; title: string; content: string };
 export type Job = { id: string; round: number; summary?: boolean; phase?: "independent" | "review" | "decision" };
 export const modes = {

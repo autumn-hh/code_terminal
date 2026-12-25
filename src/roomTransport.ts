@@ -19,6 +19,7 @@ export class RoomSessions {
   private drafts = new Map<string, Post>();
   private memory?: { topic: Post; result: Promise<ProjectMemory[] | null> };
   get draftCount() { return this.drafts.size; }
+  hasDraft(memberId: string) { return this.drafts.has(memberId); }
   constructor(private projectId: string, private invoke: Invoke) {}
 
   clear() {
@@ -85,7 +86,7 @@ export class RoomSessions {
         this.idle.delete(job.id);
         return;
       }
-      this.drafts.set(job.id, { name: member.name, provider: member.provider, role: member.role,
+      this.drafts.set(job.id, { memberId: member.id, name: member.name, provider: member.provider, role: member.role,
         text, stage: "第 1 轮 · 独立分析" });
       progress(this.drafts.size);
     }));

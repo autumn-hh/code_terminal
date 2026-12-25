@@ -25,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { paneKey, panes, projectChats, type Pane } from "./chatPanes";
+import { focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles, type Layout, type Pane, type Tiles } from "./chatPanes";
 import type { ChatStatus, ChatTarget } from "./CodexChat";
 import { CodexSessionCache, codexSessionProjectKey } from "./codexSessionCache";
 import { CopySessionLink, readSessionLink, SessionLinkPreview } from "./SessionLink";
@@ -214,27 +214,37 @@ export function App() {
   const setTerminalMode = (terminal: boolean) => setView(terminal ? "terminal" : "chat");
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [terminalProject, setTerminalProject] = useState<WorkbenchState["projects"][number] | null>(null);
-  const [splitChat, setSplitChat] = useState(() => {
+  const [legacySplit] = useState(() => {
     try { return localStorage.getItem("code-terminal.chat.split") === "true"; }
     catch { return false; }
   });
-  const [selectedPanes, setSelectedPanes] = useState<Record<string, Pane>>(() => {
+  const [legacyFocus] = useState<Record<string, Pane>>(() => {
     try {
       const saved = JSON.parse(sessionStorage.getItem("code-terminal.chat.focus") || "{}");
       return Object.fromEntries(Object.keys(saved).filter((id) => saved[id] === 1).map((id) => [id, 1 as const]));
     } catch { return {}; }
   });
+  const [tileStates, setTileStates] = useState<Record<string, Tiles>>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("code-terminal.chat.tiles.v1") || "{}");
+      return Object.fromEntries(Object.entries(saved).map(([id, value]) => [id, readTiles(value, legacySplit, legacyFocus[id])]));
+    } catch { return {}; }
+  });
   useEffect(() => {
-    try { sessionStorage.setItem("code-terminal.chat.focus", JSON.stringify(selectedPanes)); }
-    catch { /* Selection remains available in memory. */ }
-  }, [selectedPanes]);
-  function selectPane(projectId: string, pane: Pane) {
-    setSelectedPanes((prev) => (prev[projectId] ?? 0) === pane ? prev : { ...prev, [projectId]: pane });
+    try { localStorage.setItem("code-terminal.chat.tiles.v1", JSON.stringify(tileStates)); }
+    catch { /* Keep layout changes for the current window. */ }
+  }, [tileStates]);
+  function tilesFor(id: string) {
+    return tileStates[id] ?? readTiles(null, legacySplit, legacyFocus[id]);
   }
-  function changeChatLayout(split: boolean) {
-    setSplitChat(split);
-    try { localStorage.setItem("code-terminal.chat.split", String(split)); }
-    catch { /* The current layout still works with storage disabled. */ }
+  function selectPane(projectId: string, pane: Pane) {
+    setTileStates(prev => {
+      const before = prev[projectId] ?? readTiles(null, legacySplit, legacyFocus[projectId]);
+      return before.focus === pane ? prev : { ...prev, [projectId]: focusTile(before, pane) };
+    });
+  }
+  function setTiles(next: Tiles) {
+    setTileStates(prev => ({ ...prev, [currentId]: next }));
   }
   const [chatTargets, setChatTargets] = useState<Record<string, ChatTarget>>({});
   const [chatStates, setChatStates] = useState<Record<string, ChatStatus>>({});
@@ -319,12 +329,28 @@ export function App() {
   const showChat = !!currentProject && view === "chat";
   const terminalBinding = terminalMode ? currentProject : terminalProject;
   const currentId = currentProject?.id ?? "";
-  const activePane = selectedPanes[currentId] ?? 0;
+  const tiles = tilesFor(currentId);
+  const activePane = tiles.focus;
+  const displayed = tiles.zoom === undefined ? tiles.open : [tiles.zoom];
+  const splitChat = tiles.open.length > 1;
+  const layoutPicker = <select className="chat-layout-select" aria-label="对话布局" value={tiles.mode}
+    onChange={e => setTiles(resizeTiles(tiles, e.target.value as Layout))}>
+    {Object.entries(layouts).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+  </select>;
   const activeKey = paneKey(currentId, activePane);
+  const tileGrid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (showChat) tileGrid.current?.querySelector(".chat-pane.is-selected:not([hidden])")
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [showChat, activeKey, tiles.mode, tiles.zoom, displayed.length]);
   const target = chatTargets[activeKey];
   const chatStatus = chatStates[activeKey] ?? { busy: false, pending: false };
   const projectStatus = projectChats(chatStates, currentId);
   const chatBlocked = "当前对话仍在运行，请先中断或等待回复完成。";
+  const draftBlocked = "该窗口有未发送的草稿，请先处理草稿或另选窗口。";
+  useEffect(() => {
+    if (!chatStatus.hasDraft) setError(error => error === draftBlocked ? null : error);
+  }, [chatStatus.hasDraft, activeKey]);
   useEffect(() => {
     if (!chatStatus.busy) setError((error) => error === chatBlocked ? null : error);
   }, [chatStatus.busy, currentProject?.id]);
@@ -816,10 +842,17 @@ export function App() {
   }
 
   function openChat(projectId: string, threadId?: string, title?: string, provider?: ChatTarget["provider"]) {
-    const existing = projectChats(chatStates, projectId).find(threadId, provider);
-    const pane = existing ?? selectedPanes[projectId] ?? 0;
+    const chats = projectChats(chatStates, projectId);
+    const existing = chats.find(threadId, provider);
+    const layout = tilesFor(projectId);
+    const pane = existing ?? chats.destination(layout);
     const key = paneKey(projectId, pane);
-    if (existing === undefined && chatStates[key]?.busy) {
+    if (existing === undefined && chatStates[key]?.hasDraft) {
+      setError(draftBlocked);
+      setTerminalMode(false);
+      return;
+    }
+    if (existing === undefined && (chatStates[key]?.busy || chatStates[key]?.pending)) {
       setError(chatBlocked);
       setTerminalMode(false);
       return;
@@ -1566,7 +1599,7 @@ export function App() {
           )}
 
           <div className="workspace-create">
-            <button type="button" className="sidebar-new-terminal" disabled={!isStateLoaded || chatStatus.busy}
+            <button type="button" className="sidebar-new-terminal" disabled={!isStateLoaded || (chatStatus.busy && tiles.mode !== "auto")}
               onClick={() => currentProject ? openChat(currentProject.id) : void chooseProject()}>
               <Plus size={16} aria-hidden="true" />新对话
             </button>
@@ -1791,14 +1824,7 @@ export function App() {
             {showChat && (
               <div className="settings-row">
                 <span className="settings-row-label">对话布局</span>
-                <div className="settings-segments" role="group" aria-label="对话显示方式">
-                  <button type="button" className={!splitChat ? "active" : ""} aria-pressed={!splitChat} onClick={() => changeChatLayout(false)}>
-                    <Square size={14} />单窗口
-                  </button>
-                  <button type="button" className={splitChat ? "active" : ""} aria-pressed={splitChat} onClick={() => changeChatLayout(true)}>
-                    <Columns2 size={14} />双窗口
-                  </button>
-                </div>
+                {layoutPicker}
               </div>
             )}
             {terminalMode && <>
@@ -2040,14 +2066,26 @@ export function App() {
             <button aria-pressed={view === "room"} onClick={() => { setView("room"); setBackgroundMenuOpen(false); }}>聊天室</button>
             <button aria-pressed={terminalMode} onClick={()=>setTerminalMode(true)}>终端</button>
             {showChat && <span title={target?.title || currentProject.path}>{target?.title || currentProject.name}</span>}
-            {showChat && <button className="chat-split-toggle" type="button" aria-label="双窗口对话"
-              title={splitChat ? "只显示当前窗口" : "并排显示两个对话"} aria-pressed={splitChat}
-              onClick={() => changeChatLayout(!splitChat)}><Columns2 size={17} /></button>}
+            {showChat && <div className="chat-layout-controls">
+              <Columns2 size={16} aria-hidden="true" />{layoutPicker}
+              <select className="chat-layout-select" aria-label="切换或恢复对话窗口" value={activePane}
+                onChange={e => selectPane(currentId, Number(e.target.value) as Pane)}>
+                {panes.map(p => {
+                  const key = paneKey(currentId, p);
+                  const s = chatStates[key];
+                  return <option key={p} value={p}>窗口 {p+1}{s?.pending ? " · 待确认" : s?.busy ? " · 处理中" : s?.hasDraft ? " · 草稿" : ""}
+                    {chatTargets[key]?.title ? " · " + chatTargets[key].title : ""}{tiles.open.includes(p) ? "" : " · 未显示"}</option>;
+                })}
+              </select>
+              {tiles.open.length < panes.length && <button type="button" aria-label="增加瓦片" title="增加瓦片并自动排列"
+                onClick={() => setTiles(focusTile({ ...tiles, mode: "auto", zoom: undefined }, panes.find(p => !tiles.open.includes(p))!))}>
+                <Plus size={16}/></button>}
+            </div>}
             <div className="terminal-mobile-action"><button title="设置" aria-label="设置" onClick={()=>setSettingsOpen(v=>!v)}><Settings size={17}/></button></div>
           </nav>
           {view === "room" && <Suspense fallback={<p role="status">正在加载聊天室…</p>}>
             <ChatRoom key={currentId} projectId={currentId}
-              seeds={(splitChat ? panes : [activePane]).map((pane) => chatStates[paneKey(currentId, pane)] ?? {})}
+              seeds={displayed.map(pane => chatStates[paneKey(currentId, pane)] ?? {})}
               canHandoff={!chatStatus.busy && !chatStatus.hasDraft}
               onHandoff={(member, draft) => {
                 setChatTargets((prev) => ({ ...prev, [activeKey]: {
@@ -2058,31 +2096,39 @@ export function App() {
               }} />
           </Suspense>}
           <Suspense fallback={showChat ? <p role="status">正在加载对话…</p> : null}>
-            <div className={"chat-workspace" + (splitChat ? " is-split" : "")} hidden={!showChat}>
+            <div className={"chat-workspace" + (displayed.length > 1 ? " is-split" : "")} hidden={!showChat}>
+              <div className="chat-tile-grid" data-count={displayed.length} ref={tileGrid}>
               {state.projects.flatMap((project) => panes.map((pane) => {
                 const key = paneKey(project.id, pane);
                 const status = chatStates[key];
                 const selected = key === activeKey;
                 const current = project.id === currentId;
-                const visible = showChat && current && (splitChat || selected);
-                if (!current && !status?.busy) return null;
-                if (current && !splitChat && !selected && !status) return null;
+                const visible = showChat && current && displayed.includes(pane);
+                if (!current && !status?.busy && !status?.hasDraft && !status?.pending) return null;
+                if (current && !displayed.includes(pane) && !status) return null;
                 const chat = chatTargets[key];
                 const label = "窗口 " + (pane + 1);
                 const historyTitle = status?.threadId && codexSessionsByProject[codexSessionProjectKey(project)]
                   ?.find((row) => row.id === status.threadId && (row.provider ?? "codex") === status.provider)?.title;
-                const title = chat?.title || historyTitle || (status?.threadId ? project.name : "新对话");
+                const title = [status?.role, chat?.title || historyTitle || (status?.occupied ? project.name : "新对话")].filter(Boolean).join(" · ");
                 const activate = () => selectPane(project.id, pane);
                 return (
-                  <section key={key} hidden={!visible} aria-label={label}
+                  <section key={key} hidden={!visible} aria-label={label} data-leading={pane === displayed[0]}
                     className={"chat-pane" + (selected ? " is-selected" : "")}
                     onPointerDownCapture={activate} onFocusCapture={activate}>
-                    {splitChat && <button type="button" className="chat-pane-heading" aria-pressed={selected}
+                    {splitChat && <div className="chat-pane-tools"><button type="button" className="chat-pane-heading" aria-pressed={selected}
                       onClick={activate} title={title}>
                       <i aria-hidden="true" className={"chat-brand chat-brand-" + (status?.provider ?? "codex")} />
                       <span>{label} · {title}</span>
                       <small>{status?.pending ? "待确认" : status?.busy ? "处理中" : selected ? "当前窗口" : ""}</small>
-                    </button>}
+                    </button>
+                    <button type="button" title={tiles.zoom === undefined ? "最大化" : "恢复布局"}
+                      aria-label={(tiles.zoom === undefined ? "最大化" : "恢复布局") + label}
+                      onClick={() => setTiles({ ...tiles, focus: pane, zoom: tiles.zoom === undefined ? pane : undefined })}>
+                      {tiles.zoom === undefined ? <Maximize2 size={14}/> : <Minimize2 size={14}/>}
+                    </button>
+                    <button type="button" title="关闭瓦片，保留会话和草稿" aria-label={"关闭瓦片" + label}
+                      onClick={() => setTiles(hideTile(tiles, pane))}><X size={15}/></button></div>}
                     <CodexChat
                       key={chat?.serial ?? 0}
                       pane={pane}
@@ -2105,6 +2151,7 @@ export function App() {
                   </section>
                 );
               }))}
+              </div>
             </div>
           </Suspense>
         </>}

@@ -2,7 +2,47 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeTurn, receive } from "../.test-dist/chatStream.js";
 
-import { paneKey, projectChats } from "../.test-dist/chatPanes.js";
+import { focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles } from "../.test-dist/chatPanes.js";
+
+test("six chat slots retain old keys and can focus hidden history during zoom", () => {
+  assert.deepEqual(panes.map(p => paneKey("p", p)), ["p","p.pane2","p.pane3","p.pane4","p.pane5","p.pane6"]);
+  const states = { "p.pane6": { provider: "claude", threadId: "last", busy: true, pending: true } };
+  const chats = projectChats(states, "p");
+  assert.ok(chats.busy && chats.pending);
+  assert.equal(chats.find("last", "claude"), 5);
+  assert.equal(chats.find("last"), undefined);
+  const split = readTiles(null, true, 1);
+  assert.deepEqual(split.open, [0, 1]);
+  const focused = focusTile({ ...split, zoom: 1 }, 5);
+  assert.deepEqual(focused.open, [0, 5]);
+  assert.equal(focused.zoom, 5);
+  assert.deepEqual(readTiles(focused, false), { mode: "2", focus: 5, open: [0, 5] });
+});
+
+test("all layouts preserve focus and recover from invalid stored slots", () => {
+  const initial = readTiles(null, false);
+  for (const open of [[], [0,0], [0,6], [2]]) {
+    assert.deepEqual(readTiles({ mode: "auto", open, focus: 0 }, false), initial);
+  }
+  for (const mode of Object.keys(layouts)) for (const p of panes) {
+    const next = resizeTiles(focusTile(initial, p), mode);
+    assert.ok(next.open.includes(p));
+    assert.equal(new Set(next.open).size, mode === "auto" ? 1 : Number(mode));
+    assert.deepEqual(readTiles(next, true), next);
+  }
+});
+
+test("automatic tiling fills empty slots, avoids drafts and restores dismissed panes", () => {
+  const initial = resizeTiles(readTiles(null, false), "auto");
+  const chats = projectChats({ p: { hasDraft: true }, "p.pane2": { busy: true }, "p.pane3": { threadId: "saved" } }, "p");
+  const next = focusTile(initial, chats.destination(initial));
+  assert.deepEqual(next.open, [0, 3]);
+  assert.equal(next.focus, 3);
+  const closed = hideTile(next, 3);
+  assert.deepEqual(closed, initial);
+  assert.deepEqual(focusTile(closed, 3).open, next.open);
+  assert.deepEqual(hideTile(closed, 0), closed);
+});
 
 test("chat panes isolate projects and focus an existing thread by provider", () => {
   assert.equal(paneKey("p", 0), "p");
@@ -377,6 +417,7 @@ test("parallel first turns share a snapshot, retry only failures and deliver pee
   assert.equal(requests("send").length, 3);
   for (const r of requests("send")) assert.doesNotMatch(r.text, /answer-/);
   const posts = pool.publishDrafts(first);
+  assert.deepEqual(posts.map(p => p.memberId), room.members.map(m => m.id));
   assert.deepEqual(posts.map(p => p.name), room.members.map(m => m.name));
   room.posts.push(...posts);
   await pool.speak(room, room.members[1], queue[2], signal, () => {});

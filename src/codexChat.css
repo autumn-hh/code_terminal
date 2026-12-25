@@ -85,7 +85,9 @@
   background: color-mix(in srgb, var(--terminal-fg) 7%, var(--terminal-bg)); color: var(--terminal-fg);
 }
 .chat-bottom button:disabled { opacity: .45; cursor: default; }
-.chat-tools { gap: 2px; margin-top: 7px; }
+.chat-tools { gap: 2px; margin-top: 7px; flex-wrap: wrap; }
+.chat-tools .chat-persona { max-width: min(138px, 38%); }
+.chat-tools .chat-model { min-width: min(80px, 32%); }
 .chat-tools button { flex: none; transition: background .14s, color .14s; }
 .chat-tools button:focus-visible, .chat-picker-list button:focus-visible {
   outline: 2px solid var(--terminal-accent);
