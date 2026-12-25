@@ -20,7 +20,7 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
   assert.equal(projectChats(states, "other").busy, false);
 });
 
-import { advance, context, createRoom, promptFor, schedule } from "../.test-dist/roomLogic.js";
+import { advance, context, createRoom, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
 import { RoomSessions } from "../.test-dist/roomTransport.js";
 
 function discussionFixture(provider = "codex") {
@@ -28,7 +28,8 @@ function discussionFixture(provider = "codex") {
   room.posts.push({ name: "我", text: "original topic" });
   room.members[0].rolePrompt = "design advice";
   const calls = [];
-  let fault, turn;
+  let fault;
+  const turns = new Map();
   const pool = new RoomSessions("project", async (_, { request: r }) => {
     calls.push(r);
     if (r.action === "open") {
@@ -39,10 +40,12 @@ function discussionFixture(provider = "codex") {
     }
     if (r.action === "send") {
       if (fault) { const err = fault; fault = undefined; throw err; }
-      turn = { id: String(calls.length), status: "inProgress", items: [] };
+      const turn = { id: String(calls.length), status: "inProgress", items: [] };
+      turns.set(r.sessionId, turn);
       return { turn };
     }
     if (r.action === "poll") {
+      const turn = turns.get(r.sessionId);
       const items = [{ type: "agentMessage", text: "answer-" + r.sessionId }];
       const params = { threadId: r.sessionId, turn: { ...turn, status: "completed", items } };
       return { cursor: r.after + 1, events: [{ method: "turn/completed", params }] };
@@ -153,6 +156,84 @@ test("discussion shares completed posts and stops on unanimous agreement with on
   const clipped = context([...room.posts,...long]);
   assert.match(clipped,/topic/);
   assert.ok(clipped.length < 33000);
+});
+
+test("parallel first turns share a snapshot, retry only failures and deliver peers to review", async () => {
+  const { room, pool, requests, fail } = discussionFixture();
+  room.mode = "smart";
+  const queue = schedule(room, "topic", "");
+  const first = queue.slice(0, 2);
+  const signal = new AbortController().signal;
+  fail(new Error("offline"));
+  const progress = [];
+  const batch = () => pool.independent(room, first, signal, n => progress.push(n));
+  const pending = batch();
+  assert.equal(requests("open").length, 2);
+  assert.match((await pending)[0], /offline/);
+  assert.equal(room.posts.length, 1);
+  assert.deepEqual(await batch(), []);
+  assert.deepEqual(progress, [1, 2]);
+  assert.equal(requests("send").length, 3);
+  for (const r of requests("send")) assert.doesNotMatch(r.text, /answer-/);
+  const posts = pool.publishDrafts(first);
+  assert.deepEqual(posts.map(p => p.name), room.members.map(m => m.name));
+  room.posts.push(...posts);
+  await pool.speak(room, room.members[1], queue[2], signal, () => {});
+  const review = requests("send")[3].text;
+  assert.ok(review.includes(posts[0].text));
+  assert.ok(!review.includes(posts[1].text));
+  pool.clear();
+});
+
+test("pausing independent analysis preserves finished answers until resume or interruption", async () => {
+  const { room, pool, requests } = discussionFixture();
+  room.mode = "smart";
+  const first = schedule(room, "topic", "").slice(0, 2);
+  const controller = new AbortController();
+  await assert.rejects(pool.independent(room, first, controller.signal, () => controller.abort()), { name: "AbortError" });
+  pool.discardDrafts();
+  assert.deepEqual(pool.publishDrafts(first), []);
+  assert.equal(requests("close").length, 2);
+});
+
+test("smart mode bounds rounds, separates independent work from review and honors direct mentions", () => {
+  const room = { ...createRoom([]), mode: "smart", rounds: 1 };
+  const [host, reviewer] = room.members;
+  assert.equal(smartRounds(room), 2);
+  assert.equal(schedule({ ...room, rounds: 99 }, "topic", "").length, 41);
+  const jobs = schedule(room, "topic", "");
+  assert.deepEqual(jobs, [
+    { id: host.id, round: 1, phase: "independent" },
+    { id: reviewer.id, round: 1, phase: "independent" },
+    { id: reviewer.id, round: 2, phase: "review" },
+    { id: host.id, round: 2, phase: "decision" },
+    { id: host.id, round: 2, summary: true },
+  ]);
+  assert.match(promptFor(room, host, jobs[0]), /独立分析/);
+  assert.match(promptFor(room, reviewer, jobs[2]), /交叉评审/);
+  assert.match(promptFor(room, host, jobs[3]), /最后一轮/);
+  const direct = schedule(room, "@" + reviewer.name + " hello", "");
+  assert.deepEqual(direct, [{ id: reviewer.id, round: 1 }]);
+  assert.match(promptFor(room, reviewer, direct[0]), /点名/);
+});
+
+test("only smart host decisions can end early or nominate a reviewer for the next round", () => {
+  const room = { ...createRoom([]), mode: "smart" };
+  room.members.push({ ...room.members[1], name: "Test", id: "2" });
+  const queue = schedule(room, "topic", "");
+  const votes = new Set(room.members.map(m => m.id));
+  const decision = queue.slice(5);
+  assert.match(promptFor(room, room.members[0], decision[0]), /【结束】/);
+  assert.deepEqual(advance(room, queue, "【结束】", votes), queue.slice(1));
+  assert.deepEqual(advance(room, queue.slice(4), "【结束】", votes), decision);
+  assert.deepEqual(advance(room, decision, "【同意】", votes), decision.slice(1));
+  assert.deepEqual(advance(room, decision, "请补充 @Test", votes).map(j => j.id), ["2", "1", "0", "0"]);
+  assert.deepEqual(advance(room, decision, "@Codex", votes), decision.slice(1));
+  assert.deepEqual(advance(room, decision, "结束讨论【结束】 ", votes), queue.slice(-1));
+  assert.deepEqual(advance(room, decision.slice(0, -1), "【结束】", votes), []);
+  room.consensus = false;
+  assert.doesNotMatch(promptFor(room, room.members[0], decision[0]), /【结束】/);
+  assert.deepEqual(advance(room, decision, "【结束】", votes), decision.slice(1));
 });
 
 test("host nominations only reorder the current round", () => {

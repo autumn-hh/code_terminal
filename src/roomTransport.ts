@@ -1,5 +1,5 @@
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream.js";
-import { promptFor, type Job, type Member, type Room } from "./roomLogic.js";
+import { promptFor, type Job, type Member, type Post, type Room } from "./roomLogic.js";
 
 type Snapshot = {
   sessionId: string;
@@ -16,11 +16,49 @@ type Session = { sessionId: string; threadId: string; cursor: number; seen: numb
 // Active turns own their session until completion and handle cancellation separately.
 export class RoomSessions {
   private idle = new Map<string, Session>();
+  private drafts = new Map<string, Post>();
   constructor(private projectId: string, private invoke: Invoke) {}
 
   clear() {
+    this.drafts.clear();
     for (const session of this.idle.values()) void session.close();
     this.idle.clear();
+  }
+
+  discardDrafts() {
+    for (const id of this.drafts.keys()) {
+      void this.idle.get(id)?.close();
+      this.idle.delete(id);
+    }
+    this.drafts.clear();
+  }
+
+  // Keep successful answers across pause/retry without exposing them to unfinished speakers.
+  async independent(room: Room, jobs: Job[], signal: AbortSignal, progress: (count: number) => void) {
+    const results = await Promise.allSettled(jobs.map(async job => {
+      if (this.drafts.has(job.id)) return;
+      const member = room.members.find(m => m.id === job.id)!;
+      const text = await this.speak(room, member, job, signal, () => {});
+      if (signal.aborted) {
+        // A sibling may have triggered cancellation after speak retained this answer.
+        void this.idle.get(job.id)?.close();
+        this.idle.delete(job.id);
+        return;
+      }
+      this.drafts.set(job.id, { name: member.name, provider: member.provider, role: member.role,
+        text, stage: "第 1 轮 · 独立分析" });
+      progress(this.drafts.size);
+    }));
+    if (signal.aborted) throw new DOMException("已停止讨论", "AbortError");
+    const errors = results.flatMap((r, i) => r.status === "rejected"
+      ? [room.members.find(m => m.id === jobs[i].id)?.name + " 发言失败，" + String(r.reason)] : []);
+    return errors;
+  }
+
+  publishDrafts(jobs: Job[]) {
+    const posts = jobs.flatMap(j => this.drafts.get(j.id) ?? []);
+    this.drafts.clear();
+    return posts;
   }
 
   async speak(room: Room, member: Member, job: Job, signal: AbortSignal,
@@ -101,7 +139,8 @@ export class RoomSessions {
           // Claude read-only print sessions use --no-session-persistence.
           if (provider !== "claude") {
             session.cursor = after;
-            session.seen = room.posts.length + 1; // the model already knows its own answer
+            // Concurrent answers can be published in any position after the shared snapshot.
+            session.seen = room.posts.length + (job.phase === "independent" ? 0 : 1);
             this.idle.set(member.id, session);
             retained = true;
           }

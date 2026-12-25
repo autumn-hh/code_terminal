@@ -41,6 +41,8 @@
 .room-intro h2 { font-size: 21px; color: var(--terminal-fg); margin: 8px 0; }
 .room-intro p { margin: 4px auto; }
 .room-answer { margin-bottom: 20px; }
+.room-progress { display: block; margin: 6px 0; font-size: 12px; color: var(--terminal-muted); overflow-wrap: anywhere; }
+.room-answer > strong { flex-wrap: wrap; overflow-wrap: anywhere; }
 .room-answer > strong { font-size: 14px; margin-bottom: 6px; }
 .room-answer > strong small { font-weight: 400; }
 .room-user {

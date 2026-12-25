@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessagesSquare, Plus, Users } from "lucide-react";
 import { RoomMembers } from "./RoomMembers";
 import { MessageBody } from "./ChatMessages";
-import { advance, brands, context, createRoom, modes, schedule, type Job, type Member, type Room } from "./roomLogic";
+import { advance, brands, context, createRoom, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
 import { RoomSessions } from "./roomTransport";
 import { invoke } from "./tauriRuntime";
 import "./codexChat.css";
@@ -38,6 +38,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const [membersOpen, setMembersOpen] = useState(true);
   const [queue, setQueue] = useState<Job[]>([]);
   const [paused, setPaused] = useState(false);
+  const [completed, setCompleted] = useState(0);
   const [partial, setPartial] = useState("");
   const [error, setError] = useState("");
   const [unsaved, setUnsaved] = useState(false);
@@ -48,6 +49,10 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const job = queue[0];
+  const smart = room.mode === "smart";
+  const parallel = job?.phase === "independent";
+  const rounds = smart ? smartRounds(room) : Math.max(1, Math.min(5, room.rounds));
+  const stage = job?.phase ? "第 " + job.round + " 轮 · " + (parallel ? "独立分析" : job.phase === "review" ? "交叉评审" : "主持决策") : undefined;
   const speaker = room.members.find(m => m.id === job?.id);
   const executor = room.members.find(m => m.id === recipient) ?? room.members[0];
   const update = (patch: Partial<Room>) => setRooms(prev => [{ ...prev[0], ...patch }, ...prev.slice(1)]);
@@ -59,18 +64,36 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [room, partial, job]);
 
+  function publishIndependent() {
+    const jobs = queue.filter(j => j.phase === "independent");
+    const posts = sessions.publishDrafts(jobs);
+    update({ posts: [...room.posts, ...posts] });
+    setCompleted(0);
+    setError(""); setPaused(false);
+    setQueue(posts.length ? queue.slice(jobs.length) : []);
+  }
+
   useEffect(() => {
     if (!job || paused || !speaker) return;
     const controller = new AbortController();
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
       try {
+        if (parallel) {
+          const errors = await sessions.independent(room, queue.filter(j => j.phase === "independent"), signal, setCompleted);
+          if (signal.aborted) return;
+          if (errors.length) {
+            setError(errors.join("。") + "。继续仅重试未完成的成员。");
+            setPaused(true);
+          } else publishIndependent();
+          return;
+        }
         const output = await sessions.speak(room, speaker, job, signal,
           text => { if (!signal.aborted) setPartial(text); });
         if (signal.aborted) return;
         if (!output.trim()) throw new Error("未收到文字回复，请检查模型配置。");
         update({ posts: [...room.posts, { name: speaker.name, role: speaker.role,
-          provider: speaker.provider, text: output, summary: job.summary }] });
+          provider: speaker.provider, text: output, summary: job.summary, stage }] });
         setQueue(advance(room, queue, output, votes.current));
       } catch (err) {
         if (signal.aborted) return;
@@ -84,6 +107,8 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   }, [sessions, room, queue, paused, job, speaker]);
 
   function start(next: Job[]) {
+    sessions.discardDrafts();
+    setCompleted(0);
     votes.current.clear();
     follow.current = true;
     setPartial(""); setPaused(false); setError(""); setQueue(next);
@@ -108,6 +133,10 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   function summary() {
     try {
       schedule(room, "", room.members[0].id);
+      if (parallel) {
+        const posts = sessions.publishDrafts(queue.filter(j => j.phase === "independent"));
+        update({ posts: [...room.posts, ...posts] });
+      }
       start([{ id: room.members[0].id, round: 1, summary: true }]);
     } catch (err) { setError(String(err)); }
   }
@@ -123,7 +152,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             {rooms.map((r,i) => <option key={r.id} value={r.id}>{r.posts[0]?.text.slice(0,42) || "新讨论 " + (rooms.length-i)}</option>)}
           </select>
           <button disabled={locked || !!draft} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
-          <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停" : job.summary ? "正在总结" : "第 " + job.round + " 轮") + " · " + speaker.name : "只读讨论 · 本地保存"}</small>
+          <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : "只读讨论 · 本地保存"}</small>
         </header>
         <div className="room-log chat-messages" ref={log} onScroll={e => {
           const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
@@ -132,9 +161,10 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             <p>选择成员和分工，输入一个问题。每位成员独立续聊，Claude 每次根据公开记录发言。</p>
             <p>发言会发送到所选模型并消耗额度。切换项目或离开聊天室会停止发言。</p></div>}
           {room.posts.map((p,i) => <article key={room.id + i} className={p.provider ? "room-answer" : "room-user"}>
-            {p.provider ? <><strong><i className={"chat-brand chat-brand-" + p.provider}/>{p.name}<small>{p.summary ? "讨论总结" : p.role}</small></strong><MessageBody text={p.text}/></> : p.text}
+            {p.provider ? <><strong><i className={"chat-brand chat-brand-" + p.provider}/>{p.name}<small>{p.summary ? "讨论总结" : [p.role, typeof p.stage === "string" && p.stage].filter(Boolean).join(" · ")}</small></strong><MessageBody text={p.text}/></> : p.text}
           </article>)}
-          {speaker && !paused && <article className="room-answer"><strong><i className={"chat-brand chat-brand-" + speaker.provider}/>{speaker.name}</strong>
+          {parallel && <p className="room-progress" role="status">独立分析已完成 {completed}/{room.members.length}，首轮结束后统一展示。</p>}
+          {speaker && !paused && !parallel && <article className="room-answer"><strong><i className={"chat-brand chat-brand-" + speaker.provider}/>{speaker.name}</strong>
             <MessageBody text={partial || "正在思考…"}/></article>}
         </div>
         <footer className="room-compose">
@@ -142,22 +172,24 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           <div className="room-actions">
             {locked ? <>
               <button onClick={() => { setPartial(""); setError(""); setPaused(!paused); }}>{paused ? "继续" : "暂停"}</button>
-              <button onClick={() => start(queue.slice(1))}>跳过当前</button>
+              {parallel ? paused && <button disabled={!completed} onClick={publishIndependent}>跳过未完成成员</button>
+                : <button onClick={() => start(queue.slice(1))}>跳过当前</button>}
               <button onClick={() => { sessions.clear(); start([]); }}>停止讨论</button>
             </> : <>
               <select aria-label="讨论模式" value={room.mode} onChange={e => update({ mode: e.target.value as Room["mode"] })}>
                 {Object.entries(modes).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
               </select>
               {room.mode !== "manual" && <>
-                <select aria-label="最大轮数" value={room.rounds} onChange={e => update({ rounds: Number(e.target.value) })}>
-                  {[1,2,3,4,5].map(n => <option key={n} value={n}>{n} 轮</option>)}
+                <select aria-label="最大轮数" value={rounds} onChange={e => update({ rounds: Number(e.target.value) })}>
+                  {(smart ? Array.from({ length: 19 }, (_, i) => i + 2) : [1,2,3,4,5]).map(n => <option key={n} value={n}>{n} 轮</option>)}
                 </select>
-                <label><input type="checkbox" checked={room.consensus} onChange={e => update({consensus:e.target.checked})}/>一致即停</label>
+                <label><input type="checkbox" checked={room.consensus} onChange={e => update({consensus:e.target.checked})}/>{smart ? "主持人可提前结束" : "一致即停"}</label>
                 <label><input type="checkbox" checked={room.summarize} onChange={e => update({summarize:e.target.checked})}/>自动总结</label>
               </>}
             </>}
-            <button disabled={!room.posts.length || !!job?.summary || !!draft} onClick={summary}>立即总结</button>
+            <button disabled={(parallel && !completed) || !room.posts.length || !!job?.summary || !!draft} onClick={summary}>立即总结</button>
           </div>
+          {smart && !locked && <small className="room-progress">全员并行分析 → 交叉评审 → 主持人决策 · 全员最多 {rounds * room.members.length + Number(room.summarize)} 次发言，单独点名仅 1 次</small>}
           <textarea aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : "输入讨论主题，或 @成员名 单独提问"}
             value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }

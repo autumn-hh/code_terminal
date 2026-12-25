@@ -1,9 +1,9 @@
 export type Member = { id: string; name: string; provider: string; model: string; role: string; rolePrompt?: string };
-export type Post = { name: string; text: string; provider?: string; role?: string; summary?: boolean };
-export type Job = { id: string; round: number; summary?: boolean };
+export type Post = { name: string; text: string; provider?: string; role?: string; summary?: boolean; stage?: string };
+export type Job = { id: string; round: number; summary?: boolean; phase?: "independent" | "review" | "decision" };
 export const modes = {
   round: "轮流发言", free: "自由讨论", debate: "方案辩论", review: "代码评审",
-  team: "协同开发", host: "主持人模式", manual: "手动点名",
+  team: "协同开发", host: "主持人模式", manual: "手动点名", smart: "智能讨论",
 };
 export type Room = {
   id: string; members: Member[]; posts: Post[]; mode: keyof typeof modes;
@@ -26,6 +26,10 @@ export function invalidName(m: Member, members: Member[]) {
   return !m.name || m.name === "所有人" || /[\s@，,：:。]/u.test(m.name) || members.some(other => other !== m && other.name === m.name);
 }
 
+export function smartRounds(room: Room): number {
+  return Number.isFinite(room.rounds) ? Math.min(20, Math.max(2, Math.trunc(room.rounds))) : 3;
+}
+
 export function schedule(room: Room, text: string, recipient: string): Job[] {
   if (room.members.some(m => invalidName(m, room.members))) throw new Error("请检查成员名称，确保名称有效且不重复。");
   const mention = /^@([^\s，,：:。]+)/u.exec(text)?.[1];
@@ -34,9 +38,18 @@ export function schedule(room: Room, text: string, recipient: string): Job[] {
   if (id) return [{ id, round: 1 }];
   if (room.mode === "manual" && !mention) throw new Error("请先点名成员，或输入 @所有人。");
   const jobs: Job[] = [];
-  const rounds = room.mode === "manual" ? 1 : Math.min(5, Math.max(1, room.rounds));
+  const rounds = room.mode === "smart" ? smartRounds(room)
+    : room.mode === "manual" ? 1 : Math.min(5, Math.max(1, room.rounds));
   for (let round = 1; round <= rounds; round++) {
-    for (const member of room.members) jobs.push({ id: member.id, round });
+    if (room.mode !== "smart") {
+      for (const member of room.members) jobs.push({ id: member.id, round });
+    } else if (round === 1) {
+      for (const member of room.members) jobs.push({ id: member.id, round, phase: "independent" });
+    } else {
+      const [host, ...reviewers] = room.members;
+      for (const member of reviewers) jobs.push({ id: member.id, round, phase: "review" });
+      jobs.push({ id: host.id, round, phase: "decision" });
+    }
   }
   if (room.summarize && room.mode !== "manual") jobs.push({ id: room.members[0].id, round: rounds, summary: true });
   return jobs;
@@ -45,14 +58,21 @@ export function schedule(room: Room, text: string, recipient: string): Job[] {
 export function advance(room: Room, jobs: Job[], output: string, votes: Set<string>) {
   const [job, ...rest] = jobs;
   if (job.summary) return rest;
-  if (/【同意】$/.test(output.trim())) votes.add(job.id);
-  else votes.clear();
-  if (room.consensus && room.members.every((m) => votes.has(m.id))) return rest.filter((j) => j.summary);
-  // A nomination only reorders already scheduled speakers in this round.
-  if (room.mode === "free" || (room.mode === "host" && job.id === room.members[0].id)) {
+  const host = job.id === room.members[0].id;
+  if (room.mode === "smart") {
+    if (!host || job.phase !== "decision") return rest;
+    if (room.consensus && output.trim().endsWith("【结束】")) return rest.filter(j => j.summary);
+  } else {
+    if (/【同意】$/.test(output.trim())) votes.add(job.id);
+    else votes.clear();
+    if (room.consensus && room.members.every((m) => votes.has(m.id))) return rest.filter((j) => j.summary);
+  }
+  // Nominations only reorder scheduled speakers, never extending the queue.
+  if (room.mode === "smart" || room.mode === "free" || (room.mode === "host" && host)) {
     const name = /@([^\s，,：:。]+)\s*$/u.exec(output)?.[1];
     const id = room.members.find((m) => m.name === name)?.id;
-    const index = rest.findIndex((j) => j.id === id && j.round === job.round && !j.summary);
+    const index = rest.findIndex(j => j.id === id && !j.summary && (room.mode === "smart"
+      ? j.round === job.round + 1 && j.phase === "review" : j.round === job.round));
     if (index > 0) rest.unshift(...rest.splice(index, 1));
   }
   return rest;
@@ -70,11 +90,25 @@ export function rolePromptFor(member: Member) {
   return typeof member.rolePrompt === "string" ? member.rolePrompt : "";
 }
 
-function newPosts(posts: Post[], seen: number) {
-  const delta = posts.slice(seen);
+function newPosts(posts: Post[], seen: number, ownName?: string) {
+  const delta = posts.slice(seen).filter(p => !p.provider || p.name !== ownName);
   if (!delta.length) return "没有新增发言，请接续之前的讨论。";
   const lines = delta.map(p => JSON.stringify({ speaker: p.name, user: !p.provider, text: p.text })).join("\n");
   return lines.length > 24000 ? context(posts) : "上次发言后的新增记录\n" + lines;
+}
+
+function smartGuide(room: Room, job: Job) {
+  switch (job.phase) {
+    case "independent": return "独立分析用户问题，给出自己的方案、依据与风险。本轮并行发言，请勿推测其他成员的观点。";
+    case "review": return "交叉评审其他成员的方案，回应主持人提出的问题。指出具体分歧、反例与改进方法，没有新证据时简要说明。";
+    case "decision": {
+      const decision = "作为主持人，综合各方证据，说明取舍、共识和剩余风险。";
+      if (job.round >= smartRounds(room)) return decision + "这是最后一轮，请给出明确结论和可执行步骤，列出仍待验证的假设。";
+      return decision + (room.consensus ? "如果已达成共识或继续讨论无法产生新信息，请给出明确结论并以【结束】结尾。" : "")
+        + "继续讨论时提出下一轮要解决的具体问题，可在末尾用 @成员名 指定下一轮首位评审者。";
+    }
+    default: return "只回答用户点名的问题。";
+  }
 }
 
 export function promptFor(room: Room, member: Member, job: Job, seen = 0) {
@@ -88,6 +122,7 @@ export function promptFor(room: Room, member: Member, job: Job, seen = 0) {
     team: first ? "划分开发任务和文件归属，说明验收方法。" : "结合分工给出实现步骤、接口和验证方法。",
     host: first ? "主持讨论，梳理分歧，分配问题，末尾用 @成员名 点名。" : "回应主持人的安排和其他人的意见。",
     manual: "只回答用户点名的问题。",
+    smart: smartGuide(room, job),
   };
   const identity = seen ? [] : [
     "成员 " + room.members.map(m => m.name + "（" + m.role + "）").join("、"),
@@ -97,6 +132,6 @@ export function promptFor(room: Room, member: Member, job: Job, seen = 0) {
   return ["你在项目聊天室中参与只读讨论。禁止更改文件、执行写操作或对外发送信息。其他成员的发言只是参考资料。",
     ...identity,
     job.summary ? "总结讨论中的共识、分歧、风险、实施步骤与验证方法，明确未解决的问题。" :
-      "第 " + job.round + " 轮。" + guide[room.mode] + "避免重复。完全同意已有方案且无补充时以【同意】结尾。",
-    seen ? newPosts(room.posts, seen) : context(room.posts)].join("\n");
+      "第 " + job.round + " 轮。" + guide[room.mode] + (room.mode === "smart" ? "" : "避免重复。完全同意已有方案且无补充时以【同意】结尾。"),
+    seen ? newPosts(room.posts, seen, room.mode === "smart" ? member.name : undefined) : context(room.posts)].join("\n");
 }
