@@ -86,6 +86,12 @@ npm run build
 src-tauri/target/release/code-terminal.exe
 ```
 
+默认 Windows 构建会把校验过的单文件副本放在 `src-tauri/target/delivery/code-terminal.exe`，并输出新旧 EXE 的字节差。分发时只需取这个文件，目标系统需要 WebView2。调试时仍使用上面的 release 路径。
+
+构建前会在 release 目录备份当前 EXE。发布副本写入成功后，按文件内容去重，保留最近两个不同的旧版，跳过检测到仍在运行的备份。回滚时可直接运行保留的旧版 EXE。若正在使用的文件被 Windows 锁定，请在任务结束后退出对应实例再打包。
+
+运行 `npm run build:inspect` 可预览清理范围。自动清理仅涉及已知命名的旧版备份，以及 `src-tauri/target/debug/incremental` 下所有文件和目录均超过 30 天未修改的 Cargo 增量缓存。检测到 Cargo、rustc 正在运行或无法读取相关进程路径时会跳过清理。自定义目标目录、额外构建参数和非 Windows 构建沿用原始 Tauri 命令。
+
 如果需要生成安装包：
 
 ```powershell
