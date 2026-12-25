@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, LayoutGrid, MessagesSquare, Plus, Users } from "lucide-react";
+import { ArrowUp, LayoutGrid, MessagesSquare, Plus, SlidersHorizontal, Users } from "lucide-react";
 import { RoomTiles } from "./RoomTiles";
 import { RoomMembers } from "./RoomMembers";
 import { RoomMemory } from "./RoomMemory";
@@ -75,6 +75,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const [draft, setDraft] = useState("");
   const votes = useRef(new Set<string>());
   const log = useRef<HTMLDivElement>(null);
+  const settings = useRef<HTMLDialogElement>(null);
   const follow = useRef(true);
   const job = queue[0];
   const smart = room.mode === "smart";
@@ -218,7 +219,12 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   }
   return <div className="discussion-room">
     <div className={"room-grid" + (membersOpen ? "" : " collapsed")}>
-      <RoomMembers projectId={projectId} onDetected={setInstalled} members={room.members} disabled={locked}
+      <RoomMembers key={room.id} projectId={projectId} onDetected={setInstalled} members={room.members} disabled={locked}
+        statusFor={id => {
+          if (parallel && sessions.hasDraft(id)) return "已完成";
+          if (!parallel && speaker?.id !== id) return "";
+          return paused ? "已暂停" : parallel ? "分析中" : "发言中";
+        }}
         hostId={host.id} onHost={hostId => update({ hostId })}
         onChange={members => {
           update({ members, hostId: hostOf({ members, hostId: host.id }).id });
@@ -271,27 +277,32 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
               <select aria-label="讨论模式" value={room.mode} onChange={e => update({ mode: e.target.value as Room["mode"] })}>
                 {Object.entries(modes).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
               </select>
-              {room.mode !== "manual" && <>
-                <select aria-label="最大轮数" value={rounds} onChange={e => update({ rounds: Number(e.target.value) })}>
-                  {(smart ? Array.from({ length: 19 }, (_, i) => i + 2) : [1,2,3,4,5]).map(n => <option key={n} value={n}>{n} 轮</option>)}
-                </select>
-                <label><input type="checkbox" checked={room.consensus} onChange={e => update({consensus:e.target.checked})}/>{smart ? "主持人可提前结束" : "一致即停"}</label>
-                <label><input type="checkbox" checked={room.summarize} onChange={e => update({summarize:e.target.checked})}/>自动总结</label>
-              </>}
+              {room.mode !== "manual" && <button type="button" aria-haspopup="dialog" onClick={() => settings.current?.showModal()}>
+                <SlidersHorizontal size={14}/>讨论设置 · {rounds} 轮
+              </button>}
             </>}
             <button disabled={(parallel && !completed) || !room.posts.length || !!job?.summary || !!draft} onClick={summary}>立即总结</button>
           </div>
-          {smart && !locked && <div className="room-actions room-budget">
-            <label>发言上限<select value={room.maxSpeeches ?? ""} onChange={e => update({ maxSpeeches: Number(e.target.value) || undefined })}>
-              <option value="">按轮数</option>
-              {Array.from({length: 97}, (_, i) => i + 5).map(n => <option key={n} value={n}>{n} 次</option>)}
+          <dialog className="room-options" aria-label="讨论设置" ref={settings}>
+            <strong>{modes[room.mode]} · 讨论设置</strong>
+            <label>最大轮数<select aria-label="最大轮数" value={rounds} onChange={e => update({ rounds: Number(e.target.value) })}>
+              {(smart ? Array.from({ length: 19 }, (_, i) => i + 2) : [1,2,3,4,5]).map(n => <option key={n} value={n}>{n} 轮</option>)}
             </select></label>
-            <label>时间上限<select value={room.maxMinutes ?? ""} onChange={e => update({ maxMinutes: Number(e.target.value) || undefined })}>
-              <option value="">不限</option>
-              {Array.from({length: 120}, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} 分钟</option>)}
-            </select></label>
-            <small>全员计划最多 {Math.min(room.maxSpeeches ?? Infinity, rounds * room.members.length + Number(room.summarize))} 次 · 重试计次，暂停计时</small>
-          </div>}
+            <label><input type="checkbox" checked={room.consensus} onChange={e => update({consensus:e.target.checked})}/>{smart ? "主持人可提前结束" : "一致即停"}</label>
+            <label><input type="checkbox" checked={room.summarize} onChange={e => update({summarize:e.target.checked})}/>自动总结</label>
+            {smart && <div className="room-budget">
+              <label>发言上限<select value={room.maxSpeeches ?? ""} onChange={e => update({ maxSpeeches: Number(e.target.value) || undefined })}>
+                <option value="">按轮数</option>
+                {Array.from({length: 97}, (_, i) => i + 5).map(n => <option key={n} value={n}>{n} 次</option>)}
+              </select></label>
+              <label>时间上限<select value={room.maxMinutes ?? ""} onChange={e => update({ maxMinutes: Number(e.target.value) || undefined })}>
+                <option value="">不限</option>
+                {Array.from({length: 120}, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} 分钟</option>)}
+              </select></label>
+              <small>全员计划最多 {Math.min(room.maxSpeeches ?? Infinity, rounds * room.members.length + Number(room.summarize))} 次 · 重试计次，暂停计时</small>
+            </div>}
+            <button type="button" onClick={() => settings.current?.close()}>完成</button>
+          </dialog>
           {smart && locked && <small className="room-progress">已安排 {used}{room.maxSpeeches ? " / " + room.maxSpeeches : ""} 次发言{room.maxMinutes && budget.current ? " · 截止 " + new Date(budget.current.deadline).toLocaleTimeString() : ""}</small>}
           <textarea ref={composer} aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : "输入讨论主题，或 @成员名 单独提问"}
             value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => {

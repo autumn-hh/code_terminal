@@ -17,10 +17,10 @@
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
   box-sizing: border-box;
-  background: var(--terminal-panel);
+  background: var(--terminal-bg);
   color: var(--terminal-fg);
   border: 1px solid var(--terminal-border);
-  border-radius: 16px;
+  border-radius: var(--ui-panel-radius);
   padding: 16px;
   font-size: 14px;
 }
@@ -48,16 +48,18 @@
   align-items: flex-start;
   flex: 1;
   justify-content: space-between;
-  border-color: var(--terminal-border);
+  background: var(--ui-subtle);
+  border-color: transparent;
   text-align: left;
   overflow-wrap: anywhere;
 }
 .role-library .role-choice svg { flex: none; }
+.room-member .role-library button.role-choice:enabled:hover { background: var(--ui-hover); }
 .role-library .role-choice small { display: block; margin-top: 4px; color: var(--terminal-muted); line-height: 1.5; }
-.role-library button:is(.role-primary, [aria-pressed=true]) {
+.room-member .role-library button:is(.role-primary, .role-choice[aria-pressed=true]) {
   color: var(--terminal-accent);
   border-color: var(--terminal-accent);
-  background: color-mix(in srgb, var(--terminal-accent) 9%, transparent);
+  background: var(--ui-selected);
 }
 .room-member .role-library :is(input, textarea) {
   width: 100%;

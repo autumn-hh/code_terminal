@@ -1,6 +1,4 @@
 .terminal-composer-area {
-  --composer-shadow: 0 3px 20px rgb(0 0 0 / 7%);
-  --composer-fill: color-mix(in srgb, var(--terminal-bg) 85%, var(--terminal-panel));
   width: min(100%, 980px);
   justify-self: center;
 }
@@ -9,7 +7,7 @@
 .terminal-attachment-button,
 .terminal-draft-attachment,
 .terminal-composer-keys button {
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
 }
 
 .terminal-composer-toggle {
@@ -18,9 +16,9 @@
 }
 
 .terminal-composer {
-  background: var(--composer-fill);
-  border-radius: 22px;
-  box-shadow: var(--composer-shadow);
+  background: var(--ui-subtle);
+  border-radius: var(--ui-compose-radius);
+  box-shadow: none;
 }
 
 .terminal-composer-input {
@@ -32,8 +30,8 @@
 .terminal-composer-send {
   border: 0;
   border-radius: 50%;
-  color: white;
-  background: #386af0;
+  color: var(--terminal-bg);
+  background: var(--terminal-accent);
 }
 
 .terminal-composer-send svg {
@@ -43,7 +41,7 @@
 }
 
 .terminal-composer-send:enabled:hover {
-  background: #2455d7;
+  background: color-mix(in srgb, var(--terminal-accent) 82%, var(--terminal-fg));
   filter: none;
 }
 
@@ -56,13 +54,14 @@
     width: min(calc(100% - 40px), 940px);
     margin: 8px 0 16px;
     border: 1px solid var(--terminal-border);
-    border-radius: 22px;
-    background: var(--composer-fill);
-    box-shadow: var(--composer-shadow);
+    border-radius: var(--ui-compose-radius);
+    background: var(--ui-subtle);
+    transition: border-color .16s, box-shadow .16s;
   }
 
   .terminal-composer-area.expanded:focus-within {
-    border-color: color-mix(in srgb, var(--terminal-accent) 50%, var(--terminal-border));
+    border-color: color-mix(in srgb, var(--terminal-accent) 62%, var(--terminal-border));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--terminal-accent) 10%, transparent);
   }
 
   .terminal-composer-area.expanded .terminal-composer-heading {

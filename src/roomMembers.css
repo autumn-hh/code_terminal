@@ -2,18 +2,30 @@
   min-height: 0;
   scrollbar-width: thin;
 }
-.room-members, .room-member {
+.room-members, .room-member, .room-member-settings {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 6px;
 }
-.room-member {
+.room-members-heading { display: flex; align-items: center; justify-content: space-between; padding-left: 6px; gap: 6px; }
+.room-members-heading small { margin-left: 4px; font-weight: 400; }
+.room-member-settings { padding: 2px 6px 10px; }
+.room-member .room-member-summary {
+  justify-content: flex-start;
+  text-align: left;
   padding: 8px;
-  border: 1px solid var(--terminal-border);
-  border-radius: 12px;
-  background: var(--terminal-panel);
+  gap: 8px;
+  height: auto;
+  cursor: pointer;
 }
+.room-avatar { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--terminal-bg); }
+.room-member-title { flex: 1; min-width: 0; line-height: 1.55; }
+.room-member-title > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-member-summary svg { flex: none; color: var(--terminal-muted); }
+.room-member-summary[aria-expanded=true] svg:last-child { transform: rotate(90deg); }
+.room-member-summary .room-member-status { color: var(--terminal-accent); }
+.room-member-summary .room-member-status[data-warning=true] { color: color-mix(in srgb, #db5532 72%, var(--terminal-fg)); }
 .room-member-line {
   display: flex;
   gap: 4px;
@@ -23,7 +35,7 @@
   min-width: 0;
   height: 32px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   background: transparent;
   color: var(--terminal-fg);
   font-size: 13px;
@@ -49,9 +61,8 @@
 }
 .room-host input { width: 14px; height: 14px; flex: none; margin: 0; accent-color: var(--terminal-accent); }
 .room-host:has(:checked), .room-host:has(:enabled):hover { color: var(--terminal-accent); }
-.room-members button:enabled:hover, .room-members button[aria-expanded=true] {
-  background: color-mix(in srgb, var(--terminal-accent) 12%, transparent);
-}
+.room-members button:enabled:hover { background: var(--ui-hover); }
+.room-members button[aria-expanded=true] { background: var(--ui-selected); }
 .room-members button:disabled { opacity: .58; cursor: default; }
 .room-members :is(input,button,summary,textarea):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
 .room-members small { font-size: 12px; color: var(--terminal-muted); overflow-wrap: anywhere; }

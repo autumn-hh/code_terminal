@@ -1,15 +1,15 @@
 /* Shared surfaces for workspace settings, background sessions and directory selection. */
 .settings-popover,
 .project-picker-panel {
-  --panel-soft: color-mix(in srgb, var(--terminal-fg) 5%, var(--terminal-bg));
-  --panel-hover: color-mix(in srgb, var(--terminal-fg) 8%, var(--terminal-bg));
+  --panel-soft: var(--ui-subtle);
+  --panel-hover: var(--ui-hover);
   background: var(--terminal-bg);
-  border-color: var(--terminal-border);
-  box-shadow: 0 2px 6px #10182809, 0 12px 36px #1018281c;
+  border-color: var(--ui-line);
+  box-shadow: var(--ui-shadow);
 }
 
 .settings-popover {
-  border-radius: 16px;
+  border-radius: var(--ui-panel-radius);
   scrollbar-width: thin;
   scrollbar-color: var(--terminal-border) transparent;
 }
@@ -18,6 +18,19 @@
   font-size: 15px;
   font-weight: 600;
 }
+
+.settings-popover-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--terminal-bg);
+  box-shadow: 0 -16px var(--terminal-bg);
+  border-color: var(--ui-line);
+}
+.settings-popover .settings-row { gap: var(--ui-gap); }
+.settings-popover .settings-row-label { color: var(--terminal-muted); overflow-wrap: anywhere; }
+.settings-popover .settings-divider { background: var(--ui-line); }
+.settings-popover .settings-section-title { font-size: 14px; }
 
 .settings-section-title,
 .project-picker-header h2 {
@@ -37,14 +50,14 @@
 
 .settings-popover :is(.settings-segments, .theme-segments, .value-stepper, .settings-background-list) {
   background: var(--panel-soft);
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
 }
 
 .settings-segments button.active,
 .settings-popover .theme-choice.active {
   color: var(--terminal-accent);
-  background: var(--terminal-bg);
-  box-shadow: inset 0 0 0 1px var(--terminal-border), 0 1px 3px #10182810;
+  background: var(--ui-selected);
+  box-shadow: none;
 }
 
 .settings-popover .theme-swatch {
@@ -95,19 +108,19 @@
 
 .project-picker-primary,
 .project-picker-primary:disabled:hover {
-  background: #3265df;
+  background: var(--terminal-accent);
   border-color: transparent;
-  color: white;
+  color: var(--terminal-bg);
   font-weight: 600;
 }
 
 .project-picker-primary:enabled:hover {
-  background: #2452c5;
+  background: color-mix(in srgb, var(--terminal-accent) 82%, var(--terminal-fg));
 }
 
 @media (min-width: 721px) {
   .project-picker-panel {
-    border-radius: 18px;
+    border-radius: var(--ui-panel-radius);
   }
 
   .settings-popover {

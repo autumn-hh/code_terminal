@@ -57,6 +57,18 @@ textarea {
 }
 
 .shell {
+  /* Derive workbench surfaces from the active terminal palette, including custom themes. */
+  --ui-line: color-mix(in srgb, var(--terminal-border) 80%, var(--terminal-bg));
+  --ui-subtle: color-mix(in srgb, var(--terminal-fg) 4%, var(--terminal-bg));
+  --ui-hover: color-mix(in srgb, var(--terminal-fg) 8%, var(--terminal-bg));
+  --ui-selected: color-mix(in srgb, var(--terminal-accent) 11%, var(--terminal-bg));
+  --ui-shadow: 0 2px 6px #1018280d, 0 12px 36px #10182824;
+  --ui-radius: 8px;
+  --ui-panel-radius: 12px;
+  --ui-compose-radius: 16px;
+  --ui-gap: 8px;
+  --ui-caption: 12px;
+  --ui-motion: 160ms ease;
   display: grid;
   grid-template-columns: var(--sidebar-width, 292px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -65,6 +77,16 @@ textarea {
   overflow: hidden;
   background: var(--terminal-bg, #fbfbfa);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .shell { --ui-motion: 0s; }
+}
+
+.shell :is(.workbench-tools, .sidebar, .settings-popover, .chat-pane-tools) :is(button, select) {
+  transition: background-color var(--ui-motion), color var(--ui-motion), border-color var(--ui-motion);
+}
+
+.shell select:focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 2px; }
 
 .shell.sidebar-resizing {
   cursor: col-resize;
@@ -396,10 +418,11 @@ textarea {
   justify-content: center;
   flex: none;
   gap: 6px;
-  margin: 6px 2px 16px;
+  margin: 0;
+  min-width: 0;
   min-height: 38px;
-  border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--ui-radius);
   color: var(--app-text);
   background: var(--terminal-bg);
   font-size: 14px;
@@ -407,6 +430,13 @@ textarea {
   cursor: pointer;
 }
 
+.sidebar-new-terminal:first-child {
+  color: var(--terminal-accent);
+  background: var(--ui-selected);
+  border-color: transparent;
+  font-weight: 600;
+}
+.sidebar-new-terminal:disabled { opacity: .55; cursor: default; }
 .sidebar-new-terminal:enabled:hover {
   color: var(--terminal-accent);
   border-color: color-mix(in srgb, var(--terminal-accent) 50%, var(--app-border));
@@ -424,8 +454,9 @@ textarea {
 }
 
 .sidebar-section-heading small {
-  color: var(--app-soft);
-  font: inherit;
+  color: var(--app-muted);
+  font-size: var(--ui-caption);
+  font-variant-numeric: tabular-nums;
 }
 
 .project-list {
@@ -573,11 +604,12 @@ textarea {
 
 .project-item.active {
   color: var(--app-text);
-  background: color-mix(in srgb, var(--terminal-accent) 7%, var(--app-sidebar));
+  background: var(--ui-hover);
   border-color: transparent;
   box-shadow: none;
 }
 
+.project-item.active .project-title { font-weight: 600; }
 .project-item.active .project-item-icon {
   color: var(--terminal-accent, #8ab4ff);
 }
@@ -736,35 +768,46 @@ textarea {
 .workspace-create {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
+  gap: var(--ui-gap);
+  margin: 6px 2px 12px;
 }
 
 .workbench-tools {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 16px;
-  min-height: 38px;
+  gap: 4px;
+  padding: 0 12px;
+  min-height: 46px;
   flex: none;
-  border-bottom: 1px solid var(--terminal-border);
+  border-bottom: 1px solid var(--ui-line);
   color: var(--terminal-muted);
-  font-size: 14px;
+  font-size: 13px;
 }
 
-.workbench-tools > button {
+.workbench-tools > button[aria-pressed] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  border-radius: var(--ui-radius);
+  font-weight: 500;
   color: inherit;
   cursor: pointer;
-  padding: 0 5px;
+  padding: 0 10px;
   background: transparent;
-  align-self: stretch;
-  border-bottom: 2px solid transparent;
   white-space: nowrap;
 }
 
 .workbench-tools { overflow-x: auto; scrollbar-width: thin; }
-.workbench-tools > button:hover { color: var(--terminal-fg); }
-.workbench-tools > button[aria-pressed=true] { color: var(--terminal-accent); border-color: currentColor; }
-.workbench-tools > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.workbench-tools > .mobile-project-menu-button { color: inherit; background: transparent; border-radius: var(--ui-radius); }
+.workbench-tools > button[aria-pressed]:hover { color: var(--terminal-fg); background: var(--ui-hover); }
+.workbench-tools > button[aria-pressed=true] { color: var(--terminal-accent); background: var(--ui-selected); }
+.workbench-tools > span { margin-inline: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: var(--ui-caption); }
+@media (max-width: 840px), (pointer: coarse) {
+  .workbench-tools > button[aria-pressed] { min-height: 40px; padding: 0 5px; }
+  .workbench-tools > button[aria-pressed] svg { display: none; }
+  .workbench-tools > span { margin-inline: 0; }
+}
 .workbench-tools .terminal-mobile-action { margin-left: auto; }
 .workbench-tools .terminal-mobile-action button { color: inherit; background: transparent; }
 .chat-layout-controls {
@@ -777,14 +820,17 @@ textarea {
 .chat-layout-controls + .terminal-mobile-action { margin-left: 0; }
 .chat-layout-select {
   color: var(--terminal-fg);
-  background: var(--terminal-panel);
-  border: 1px solid var(--terminal-border);
-  border-radius: 7px;
+  background: var(--ui-subtle);
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  min-height: 30px;
+  cursor: pointer;
   max-width: 128px;
   padding: 4px 5px;
   font-size: 12px;
   text-overflow: ellipsis;
 }
+.chat-layout-select:hover { border-color: var(--terminal-border); }
 .chat-layout-controls button, .chat-pane-tools > button:not(.chat-pane-heading) {
   display: grid; place-items: center; flex: none; width: 30px; height: 30px;
   background: transparent; color: var(--terminal-muted); border-radius: 6px; cursor: pointer;
@@ -809,7 +855,7 @@ textarea {
   grid-auto-rows: minmax(0, 1fr);
 }
 .is-split .chat-tile-grid {
-  gap: 6px; padding: 6px;
+  gap: var(--ui-gap); padding: var(--ui-gap); background: var(--ui-subtle);
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-rows: minmax(305px, 1fr);
 }
@@ -826,11 +872,13 @@ textarea {
 }
 .chat-workspace.is-split .chat-pane:not([hidden]) {
   overflow: hidden;
-  border-radius: 10px;
-  border: 1px solid var(--terminal-border);
+  background: var(--terminal-bg);
+  border-radius: var(--ui-panel-radius);
+  border: 1px solid var(--ui-line);
 }
-.chat-workspace.is-split .chat-pane.is-selected:not([hidden]) { border-color: var(--terminal-accent); }
-.chat-pane-tools { display: flex; align-items: center; border-bottom: 1px solid var(--terminal-border); }
+.chat-workspace.is-split .chat-pane.is-selected:not([hidden]) { border-color: color-mix(in srgb, var(--terminal-accent) 60%, var(--ui-line)); }
+.chat-pane-tools { display: flex; align-items: center; padding-right: 4px; border-bottom: 1px solid var(--ui-line); }
+.is-selected .chat-pane-tools { background: var(--ui-selected); }
 .chat-pane-heading {
   display: flex;
   align-items: center;
@@ -841,7 +889,7 @@ textarea {
   font-size: 13px;
   text-align: left;
   color: var(--terminal-muted);
-  background: color-mix(in srgb, var(--terminal-fg) 4%, var(--terminal-bg));
+  background: transparent;
   border: 0;
   cursor: pointer;
 }
@@ -851,8 +899,9 @@ textarea {
 .chat-pane-heading:focus-visible { outline-offset: -3px; }
 .is-selected .chat-pane-heading {
   color: var(--terminal-fg);
-  background: color-mix(in srgb, var(--terminal-accent) 10%, var(--terminal-bg));
+  font-weight: 600;
 }
+.is-selected .chat-pane-heading small { color: var(--terminal-accent); }
 .chat-workspace.is-split .chat-empty { margin-top: 12px; }
 .chat-workspace.is-split .chat-log { padding-block: 10px; }
 .chat-workspace.is-split .chat-bottom { overflow-y: auto; }
@@ -889,9 +938,12 @@ textarea {
 
 .project-sessions {
   display: grid;
-  gap: 1px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
   min-width: 0;
-  padding: 2px 0 7px 30px;
+  margin: 4px 0 10px 27px;
+  border-left: 1px solid var(--app-border);
+  padding-left: 6px;
 }
 
 .project-sessions-heading {
@@ -900,9 +952,9 @@ textarea {
   justify-content: space-between;
   min-height: 22px;
   padding: 0 9px;
-  color: var(--app-soft);
-  font-size: 10px;
-  font-weight: 650;
+  color: var(--app-muted);
+  font-size: var(--ui-caption);
+  font-weight: 500;
 }
 
 .project-sessions-heading small {
@@ -945,8 +997,9 @@ textarea {
 }
 
 .project-session-item > small {
-  color: var(--app-soft);
-  font-size: 10px;
+  color: var(--app-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
   white-space: nowrap;
 }
@@ -958,8 +1011,10 @@ textarea {
 
 .project-session-item.active {
   color: var(--app-text);
-  background: var(--app-sidebar-strong);
+  background: var(--ui-selected);
+  box-shadow: inset 2px 0 var(--terminal-accent);
 }
+.project-session-item.active > span { font-weight: 600; }
 
 .project-session-item.active > svg {
   color: var(--terminal-accent, #8ab4ff);
@@ -1023,8 +1078,8 @@ textarea {
   display: block;
   flex: 0 0 auto;
   color: var(--terminal-muted, #93a2ae);
-  font-size: 10px;
-  font-weight: 650;
+  font-size: var(--ui-caption);
+  font-weight: 500;
   line-height: 1;
 }
 
@@ -1792,7 +1847,7 @@ textarea {
   color: var(--terminal-muted, #7f8b99);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
   overflow: hidden;
   transition:
     background 140ms ease,
@@ -1806,19 +1861,8 @@ textarea {
 
 .terminal-tab.active {
   color: var(--terminal-accent);
-  background: transparent;
+  background: var(--ui-selected);
   border-color: transparent;
-}
-
-.terminal-tab.active::after {
-  position: absolute;
-  right: 8px;
-  bottom: 0;
-  left: 8px;
-  height: 2px;
-  content: "";
-  background: var(--terminal-accent, #f26b38);
-  border-radius: 2px 2px 0 0;
 }
 
 .terminal-tab-main,
@@ -2272,7 +2316,7 @@ textarea {
   overflow: hidden;
   background: var(--terminal-bg, #1b1b19);
   border: 1px solid color-mix(in srgb, var(--terminal-border, #383834) 68%, transparent);
-  border-radius: 5px;
+  border-radius: var(--ui-panel-radius);
   box-shadow: none;
   transition:
     border-color 140ms ease,
@@ -2446,6 +2490,7 @@ textarea {
 .terminal-cell.active .terminal-cell-header {
   color: var(--terminal-fg, #d8e1e8);
 }
+.multiple-visible .terminal-cell.active .terminal-cell-header { background: var(--ui-selected); }
 
 .terminal-cell-meta {
   flex: 1 1 auto;
@@ -3131,7 +3176,7 @@ textarea {
   }
 
   .sidebar.mobile-open .project-sessions {
-    padding-left: 24px;
+    margin-left: 17px;
   }
 
   .sidebar.mobile-open .project-item {

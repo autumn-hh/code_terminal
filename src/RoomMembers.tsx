@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUp, Box, ChevronRight, Plus, X } from "lucide-react";
+import { ArrowUp, Box, ChevronRight, Crown, Plus, X } from "lucide-react";
 import { ChatPicker } from "./ChatPicker";
 import { RoomRole } from "./RoomRole";
 import { builtin, builtins, parseRoles, type Role } from "./roomRoles";
@@ -10,6 +10,7 @@ import "./roomMembers.css";
 type Props = {
   projectId: string;
   members: Member[];
+  statusFor: (id: string) => string;
   hostId: string;
   onHost: (id: string) => void;
   disabled: boolean;
@@ -26,7 +27,8 @@ function brand(provider: string) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + provider} />;
 }
 
-export function RoomMembers({ projectId, members, hostId, onHost, disabled, onChange, onDetected }: Props) {
+export function RoomMembers({ projectId, members, statusFor, hostId, onHost, disabled, onChange, onDetected }: Props) {
+  const [expanded, setExpanded] = useState<string>();
   const roleKey = "code-terminal.room-roles.v1." + projectId;
   const [custom, setCustom] = useState<Role[] | null>(() => {
     try { return parseRoles(localStorage.getItem(roleKey) ?? "[]"); }
@@ -76,10 +78,17 @@ export function RoomMembers({ projectId, members, hostId, onHost, disabled, onCh
   function add() {
     const provider = available.find(id => !members.some(m => m.provider === id)) || available[0];
     if (!provider || disabled || members.length >= 5) return;
-    onChange([...members, { id: Date.now().toString(36), provider, name: freeName(provider), ...builtin("讨论者"), model: "" }]);
+    const id = Date.now().toString(36);
+    onChange([...members, { id, provider, name: freeName(provider), ...builtin("讨论者"), model: "" }]);
+    setExpanded(id);
   }
   return <aside className="room-members" aria-label="讨论成员">
-    <strong>讨论成员 · {members.length}</strong>
+    <div className="room-members-heading">
+      <strong>讨论成员 <small>{members.length}/5</small></strong>
+      <button type="button" aria-label="添加成员" title="添加成员" disabled={disabled || members.length >= 5 || !available.length} onClick={add}>
+        <Plus size={16} />
+      </button>
+    </div>
     {custom === null && <small role="alert">本地角色库读取失败，内置角色仍可用。</small>}
     {members.map((m, index) => {
       function update(patch: Partial<Member>) {
@@ -93,53 +102,66 @@ export function RoomMembers({ projectId, members, hostId, onHost, disabled, onCh
       const invalid = invalidName(m, members);
       const prompt = rolePromptFor(m);
       const preset = builtins.find(item => item.role === m.role) ?? custom?.find(item => item.role === m.role);
+      const open = expanded === m.id;
+      const status = invalid ? "名称无效" : missing ? "连接不可用" : statusFor(m.id);
       return <div className="room-member" key={m.id} role="group" aria-label={"成员 " + (index + 1)}>
-        <div className="room-member-line">
-          {index > 0 && <button type="button" disabled={disabled} title="调整发言顺序" aria-label={"上移 " + m.name}
-            onClick={() => {
-              const next = members.slice();
-              [next[index-1], next[index]] = [m, next[index-1]];
-              onChange(next);
-            }}><ArrowUp size={14}/></button>}
-          <input aria-label="成员名" placeholder="成员名" maxLength={24} disabled={disabled} value={m.name}
-            aria-invalid={invalid} onChange={e => update({ name: e.target.value })} />
-          <label className="room-host" title="负责主持、智能决策和总结">
-            <input type="radio" name="room-host" aria-label={"由 " + m.name + " 主持"}
-              disabled={disabled} checked={hostId === m.id} onChange={() => onHost(m.id)} />主持
-          </label>
-          <button type="button" aria-label={"移除 " + m.name} disabled={disabled || members.length <= 2}
-            onClick={() => onChange(members.filter(item => item !== m))}><X size={15} /></button>
-        </div>
-        <div className="room-member-line">
-          <ChatPicker kind="provider" label="连接" value={m.provider} caption={brands[m.provider]} disabled={disabled}
-            icon={brand(m.provider)} choices={Object.entries(brands).map(([value,label]) => ({ value, label,
-              icon: brand(value), disabled: !available.includes(value), detail: available.includes(value) ? undefined : "主机未检测到" }))}
-            onChange={provider => {
-              if (provider !== m.provider) update({ provider, model: "", name: m.name === brands[m.provider] ? freeName(provider, m.id) : m.name });
-            }} />
-          <ChatPicker kind="model" label="模型" icon={<Box size={14} />} value={m.model} caption={label(m.model)}
-            disabled={disabled || missing || (!options.length && !m.model)} searchable
-            choices={[...new Set(["", ...options, m.model])].map(value => ({ value, label: label(value) }))}
-            onChange={model => update({ model })} />
-        </div>
-        <RoomRole member={m} disabled={disabled} custom={custom ?? []} onCustom={saveRoles} onChange={update} />
-        <details className="room-role-prompt">
-          <summary>
-            <ChevronRight size={14} aria-hidden="true" />角色提示词
-            <span>{!prompt.trim() ? "可选" : preset?.rolePrompt === prompt ? "预设" : "自定义"}</span>
-          </summary>
-          <textarea aria-label={(m.name || "成员 " + (index + 1)) + " 的角色提示词"}
-            rows={8} disabled={disabled} value={prompt}
-            placeholder="例如，重点检查边界条件，给出可复现的测试步骤。"
-            onChange={e => update({ rolePrompt: e.target.value })} />
-        </details>
-        {invalid && <small>名称需唯一且方便 @点名，请避开空格、标点和“所有人”。</small>}
-        {missing && <small>主机未检测到 {brands[m.provider]}，请切换连接。</small>}
+        <button type="button" className="room-member-summary" aria-expanded={open}
+          title={[m.name, m.role, brands[m.provider], label(m.model)].join(" · ")}
+          onClick={() => setExpanded(open ? undefined : m.id)}>
+          <span className="room-avatar">{brand(m.provider)}</span>
+          <span className="room-member-title">
+            <strong>{m.name || "未命名"}</strong>
+            <small>{m.role || "未设置角色"}</small>
+          </span>
+          {hostId === m.id && <Crown size={14} aria-label="主持人" />}
+          {status && <small className="room-member-status" role="status" data-warning={invalid || missing}>{status}</small>}
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+        {open && <div className="room-member-settings">
+          <div className="room-member-line">
+            {index > 0 && <button type="button" disabled={disabled} title="调整发言顺序" aria-label={"上移 " + m.name}
+              onClick={() => {
+                const next = members.slice();
+                [next[index-1], next[index]] = [m, next[index-1]];
+                onChange(next);
+              }}><ArrowUp size={14}/></button>}
+            <input aria-label="成员名" placeholder="成员名" maxLength={24} disabled={disabled} value={m.name}
+              aria-invalid={invalid} onChange={e => update({ name: e.target.value })} />
+            <label className="room-host" title="负责主持、智能决策和总结">
+              <input type="radio" name="room-host" aria-label={"由 " + m.name + " 主持"}
+                disabled={disabled} checked={hostId === m.id} onChange={() => onHost(m.id)} />主持
+            </label>
+            <button type="button" aria-label={"移除 " + m.name} disabled={disabled || members.length <= 2}
+              onClick={() => onChange(members.filter(item => item !== m))}><X size={15} /></button>
+          </div>
+          <div className="room-member-line">
+            <ChatPicker kind="provider" label="连接" value={m.provider} caption={brands[m.provider]} disabled={disabled}
+              icon={brand(m.provider)} choices={Object.entries(brands).map(([value,label]) => ({ value, label,
+                icon: brand(value), disabled: !available.includes(value), detail: available.includes(value) ? undefined : "主机未检测到" }))}
+              onChange={provider => {
+                if (provider !== m.provider) update({ provider, model: "", name: m.name === brands[m.provider] ? freeName(provider, m.id) : m.name });
+              }} />
+            <ChatPicker kind="model" label="模型" icon={<Box size={14} />} value={m.model} caption={label(m.model)}
+              disabled={disabled || missing || (!options.length && !m.model)} searchable
+              choices={[...new Set(["", ...options, m.model])].map(value => ({ value, label: label(value) }))}
+              onChange={model => update({ model })} />
+          </div>
+          <RoomRole member={m} disabled={disabled} custom={custom ?? []} onCustom={saveRoles} onChange={update} />
+          <details className="room-role-prompt">
+            <summary>
+              <ChevronRight size={14} aria-hidden="true" />角色提示词
+              <span>{!prompt.trim() ? "可选" : preset?.rolePrompt === prompt ? "预设" : "自定义"}</span>
+            </summary>
+            <textarea aria-label={(m.name || "成员 " + (index + 1)) + " 的角色提示词"}
+              rows={8} disabled={disabled} value={prompt}
+              placeholder="例如，重点检查边界条件，给出可复现的测试步骤。"
+              onChange={e => update({ rolePrompt: e.target.value })} />
+          </details>
+          {invalid && <small>名称需唯一且方便 @点名，请避开空格、标点和“所有人”。</small>}
+          {missing && <small>主机未检测到 {brands[m.provider]}，请切换连接。</small>}
+        </div>}
       </div>;
     })}
     {error && <small role="status">{error}</small>}
-    <button type="button" disabled={disabled || members.length >= 5 || !available.length} onClick={add}>
-      <Plus size={14} /> 添加成员 · {members.length}/5
-    </button>
   </aside>;
 }

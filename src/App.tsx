@@ -8,6 +8,8 @@ import {
   FolderOpen,
   FolderPlus,
   Maximize2,
+  MessageSquare,
+  MessagesSquare,
   Minus,
   Minimize2,
   Palette,
@@ -2061,10 +2063,14 @@ export function App() {
           <nav className="workbench-tools" aria-label="工作区工具">
             <button className="mobile-project-menu-button" aria-label="切换项目" onClick={()=>setMobileProjectsOpen(true)}><PanelLeftOpen size={17}/></button>
             <button aria-pressed={showChat} onClick={()=>{setTerminalMode(false);setBackgroundMenuOpen(false);}}>
-              对话{projectStatus.pending ? ' · 待确认' : projectStatus.busy ? ' · 处理中' : ''}
+              <MessageSquare size={15} aria-hidden="true" />对话{projectStatus.pending ? ' · 待确认' : projectStatus.busy ? ' · 处理中' : ''}
             </button>
-            <button aria-pressed={view === "room"} onClick={() => { setView("room"); setBackgroundMenuOpen(false); }}>聊天室</button>
-            <button aria-pressed={terminalMode} onClick={()=>setTerminalMode(true)}>终端</button>
+            <button aria-pressed={view === "room"} onClick={() => { setView("room"); setBackgroundMenuOpen(false); }}>
+              <MessagesSquare size={15} aria-hidden="true" />聊天室
+            </button>
+            <button aria-pressed={terminalMode} onClick={()=>setTerminalMode(true)}>
+              <SquareTerminal size={15} aria-hidden="true" />终端
+            </button>
             {showChat && <span title={target?.title || currentProject.path}>{target?.title || currentProject.name}</span>}
             {showChat && <div className="chat-layout-controls">
               <Columns2 size={16} aria-hidden="true" />{layoutPicker}
