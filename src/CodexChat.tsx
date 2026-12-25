@@ -13,7 +13,7 @@ function providerIcon(id: Provider) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + id} />;
 }
 
-const providers = { codex: "Codex", claude: "Claude Code", dsh: "DeepSeek Harness", grok: "Grok" };
+const providers = { codex: "Codex", claude: "Claude Code", gemini: "Gemini", dsh: "DeepSeek Harness", grok: "Grok" };
 type Provider = keyof typeof providers;
 const levels: Record<string, string> = {
   none: "关闭",
@@ -44,6 +44,20 @@ function cachedModels(base: string): Model[] {
     return Array.isArray(rows) ? rows.filter((m) => typeof m?.model === "string" && !m.hidden &&
       (!m.supportedReasoningEfforts || (Array.isArray(m.supportedReasoningEfforts) &&
         m.supportedReasoningEfforts.every((e: { reasoningEffort: string }) => typeof e?.reasoningEffort === "string")))) : [];
+  } catch { return []; }
+}
+
+const geminiPermissions = [
+  { value: "default", label: "默认权限", detail: "需交互审批的操作请在终端执行" },
+  { value: "plan", label: "只读计划", detail: "使用 Gemini CLI 的计划模式" },
+  { value: "auto_edit", label: "自动编辑", detail: "自动批准编辑工具" },
+  { value: "yolo", label: "完全访问 · YOLO", detail: "自动批准主机上的所有工具调用" },
+];
+
+function cachedGeminiModels(base: string): string[] {
+  try {
+    const rows = JSON.parse(preference(base + ".gemini.catalog") || "[]");
+    return Array.isArray(rows) ? rows.filter((id) => typeof id === "string") : [];
   } catch { return []; }
 }
 
@@ -131,6 +145,10 @@ export function CodexChat({
   });
   const [installed, setInstalled] = useState<string[]>();
   const codex = provider === "codex";
+  const gemini = provider === "gemini";
+  const hasHistory = codex || provider === "claude" || gemini;
+  const [geminiModels, setGeminiModels] = useState(() => cachedGeminiModels(base));
+  const [approvalMode, setApprovalMode] = useState("default");
   const name = providers[provider];
   const key = codex ? base : base + "." + provider;
   const [effort, setEffort] = useState(() => preference(key + ".effort"));
@@ -162,7 +180,7 @@ export function CodexChat({
     ? models.map((m) => m.model)
     : provider === "claude"
       ? ["", "sonnet", "opus", "haiku"]
-      : [];
+      : gemini ? ["", ...geminiModels] : [];
   const missing = installed && !installed.includes(provider);
   const desktop = isTauriRuntime();
   const defaultMode = () => preference(base + ".permission") || (desktop ? "inherit" : "workspace-write");
@@ -184,17 +202,32 @@ export function CodexChat({
   const current = useRef({ onFinish, onStatus });
   current.current = { onFinish, onStatus };
   const call = <T,>(request: object) =>
-    invoke<T>("codex_chat", { projectId: project.id, request: { ...request, provider } });
+    invoke<T>("codex_chat", { projectId: project.id, request: { provider, ...request } });
+  function detectProviders() {
+    void call<string[]>({ action: "providers" }).then(setInstalled).catch(() => {});
+  }
+  useEffect(detectProviders, [project.id]);
+  const geminiRefreshed = useRef(0);
+  function refreshGeminiModels() {
+    if (Date.now() - geminiRefreshed.current < 300000) return;
+    geminiRefreshed.current = Date.now();
+    void call<string[]>({ action: "geminiModels", provider: "gemini" })
+      .then((rows) => {
+        preference(base + ".gemini.catalog", JSON.stringify(rows));
+        setGeminiModels(rows);
+      })
+      .catch(() => { geminiRefreshed.current = 0; });
+  }
+  const geminiInstalled = installed?.includes("gemini");
   useEffect(() => {
-    void call<string[]>({ action: "providers" })
-      .then(setInstalled)
-      .catch(() => {});
-  }, []);
+    if (geminiInstalled) refreshGeminiModels();
+    else geminiRefreshed.current = 0;
+  }, [geminiInstalled, project.id]);
   const active = stream.active;
   useEffect(() => {
-    if (provider !== "claude") return;
+    if (!installed?.includes("claude")) return;
     let gone = false;
-    void call<Record<string,string>>({ action: "claudeModels" })
+    void call<Record<string,string>>({ action: "claudeModels", provider: "claude" })
       .then((labels) => {
         if (gone) return;
         preference(base + ".claude.labels", JSON.stringify(labels));
@@ -202,7 +235,7 @@ export function CodexChat({
       })
       .catch(() => { /* Keep the last known labels when the host is unavailable. */ });
     return () => { gone = true; };
-  }, [provider, project.id]);
+  }, [installed?.includes("claude"), project.id]);
   const prompt = stream.pending[0];
   const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
   const live = useRef(false);
@@ -211,7 +244,7 @@ export function CodexChat({
     current.current.onStatus({
       provider,
       busy: !!active || busy,
-      threadId: codex || provider === "claude" ? threadId : undefined,
+      threadId: hasHistory ? threadId : undefined,
       pending: !!prompt,
     });
   }, [active, busy, threadId, prompt, provider]);
@@ -270,10 +303,10 @@ export function CodexChat({
   }
 
   useEffect(() => {
-    if (!visible || !codex || session || threadId || busy || loadingModels || refreshed.current) return;
+    if (!visible || !codex || missing || session || threadId || busy || loadingModels || refreshed.current) return;
     const timer = window.setTimeout(() => loadModels(), 100);
     return () => window.clearTimeout(timer);
-  }, [visible, codex, session, threadId]);
+  }, [visible, codex, missing, session, threadId]);
 
   // Delay opening until after React StrictMode's throwaway mount.
   useEffect(() => {
@@ -366,7 +399,7 @@ export function CodexChat({
           cursor.current = result.cursor;
           if (result.events.length) {
             setStream((prev) => result.events.reduce(receive, prev));
-            if ((codex || provider === "claude") && result.events.some((e) =>
+            if (hasHistory && result.events.some((e) =>
               e.method === "turn/completed" || (provider === "claude" && e.method === "turn/started")
             )) current.current.onFinish();
             delay = result.events.length >= 256 ? 0 : 120;
@@ -424,6 +457,7 @@ export function CodexChat({
     if (session && codex && stream.turns.length) connection.current = "";
     preference(base + ".provider", next);
     setProvider(next);
+    setApprovalMode("default");
     setEffort(preference((next === "codex" ? base : base + "." + next) + ".effort"));
     setModel("");
     setSession("");
@@ -472,6 +506,7 @@ export function CodexChat({
           sessionId,
           text,
           model: model || undefined,
+          approvalMode: gemini ? approvalMode : undefined,
           effort: chosen || selected?.defaultReasoningEffort || undefined,
         });
         setStream((prev) => mergeTurn(prev, result.turn));
@@ -643,6 +678,7 @@ export function CodexChat({
               caption={provider === "dsh" ? "DSH" : name}
               icon={providerIcon(provider)}
               disabled={busy || !!active}
+              onOpen={detectProviders}
               choices={Object.entries(providers).map(([id, label]) => {
                 const unavailable = !!installed && !installed.includes(id);
                 return {
@@ -650,7 +686,7 @@ export function CodexChat({
                   label,
                   icon: providerIcon(id as Provider),
                   disabled: unavailable,
-                  detail: unavailable ? "主机未安装" : undefined,
+                  detail: unavailable ? "主机未检测到" : undefined,
                 };
               })}
               onChange={(id) => changeProvider(id as Provider)}
@@ -666,6 +702,7 @@ export function CodexChat({
               loading={codex && !models.length && loadingModels}
               disabled={!!active || !!offline || (!codex && !available.length) || busy}
               onOpen={() => {
+                if (gemini) refreshGeminiModels();
                 if (codex && !loadingModels && Date.now() - refreshed.current > 300000) loadModels(session);
               }}
               hint={modelCaption}
@@ -727,6 +764,18 @@ export function CodexChat({
                   },
                 ]}
                 onChange={changePermission}
+              />
+            )}
+            {gemini && (
+              <ChatPicker
+                kind="permission"
+                label="Gemini 权限"
+                value={approvalMode}
+                caption={geminiPermissions.find((item) => item.value === approvalMode)!.label}
+                icon={<ShieldCheck size={16} />}
+                disabled={!!active || busy || !!offline}
+                choices={geminiPermissions}
+                onChange={setApprovalMode}
               />
             )}
             {active && codex && (

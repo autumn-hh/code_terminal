@@ -117,11 +117,6 @@
 .chat-tools .chat-primary { color: white; background: #3865e6; margin-left: 5px; }
 .chat-tools .chat-primary:enabled:hover { color: white; background: #2855d5; }
 .chat-tools .chat-primary:focus-visible { outline-color: white; outline-offset: -4px; }
-.chat-brand { flex: none; width: 17px; height: 17px; background: center / contain no-repeat; }
-.chat-brand-codex { background-image: url("@lobehub/icons-static-svg/icons/codex-color.svg"); }
-.chat-brand-claude { background-image: url("@lobehub/icons-static-svg/icons/claude-color.svg"); }
-.chat-brand-dsh { background-image: url("@lobehub/icons-static-svg/icons/deepseek-color.svg"); }
-.chat-brand-grok { background: currentColor; mask: url("@lobehub/icons-static-svg/icons/grok.svg") center / contain no-repeat; }
 .chat-picker-panel {
   z-index: 80;
   width: min(246px, 100vw - 20px);

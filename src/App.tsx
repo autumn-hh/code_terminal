@@ -7,7 +7,6 @@ import {
   FolderOpen,
   FolderPlus,
   Maximize2,
-  MessageSquare,
   Minus,
   Minimize2,
   Palette,
@@ -748,16 +747,19 @@ export function App() {
     setLoadingCodexSessionProjectIds((current) => new Set(current).add(key));
     setCodexSessionErrors((current) => ({ ...current, [key]: null }));
     try {
-      const [codex, claude] = await Promise.allSettled([
+      const [codex, claude, gemini] = await Promise.allSettled([
         codexSessionCache.load(project, () => invoke<CodexSessionSummary[]>("list_codex_sessions", { projectId: project.id }), true),
         invoke<CodexSessionSummary[]>("codex_chat", { projectId: project.id, request: { action: "claudeHistory", provider: "claude" } }),
+        invoke<CodexSessionSummary[]>("codex_chat", { projectId: project.id, request: { action: "geminiHistory", provider: "gemini" } }),
       ]);
       const sessions = [
         ...(codex.status === "fulfilled" ? codex.value : codexSessionCache.get(project) ?? []),
         ...(claude.status === "fulfilled" ? claude.value : []),
+        ...(gemini.status === "fulfilled" ? gemini.value : []),
       ].sort((a, b) => b.updatedAt - a.updatedAt);
-      if (codex.status === "rejected" || claude.status === "rejected") {
-        const reason = codex.status === "rejected" ? codex.reason : claude.status === "rejected" ? claude.reason : "";
+      const failure = [codex, claude, gemini].find((result) => result.status === "rejected");
+      if (failure) {
+        const reason = failure.reason;
         setCodexSessionErrors((current) => ({ ...current, [key]: String(reason) }));
       }
       setCodexSessionsByProject((current) => ({ ...current, [key]: sessions }));
@@ -1643,22 +1645,23 @@ export function App() {
                           <div className="project-session-status">暂无历史会话</div>
                         )}
                         {sessions.map((session) => (
-                          <div key={session.id} className="project-session-row">
+                          <div key={(session.provider ?? "codex") + session.id} className="project-session-row">
                             <button
                               className={`project-session-item ${
-                                (showChat ? chatStatus.threadId : selectedCodexSessionId) === session.id ? "active" : ""
+                                (showChat ? chatStatus.threadId : selectedCodexSessionId) === session.id &&
+                                (showChat ? chatStatus.provider : "codex") === (session.provider ?? "codex") ? "active" : ""
                               }`}
                               type="button"
                               title={`${session.title}\n${session.cwd}`}
-                              onClick={() => session.provider === "claude"
-                                ? openChat(project.id, session.id, session.title, "claude")
+                              onClick={() => session.provider && session.provider !== "codex"
+                                ? openChat(project.id, session.id, session.title, session.provider)
                                 : void resumeCodexSession(project.id, session.id, session.title, terminalMode)}
                             >
-                              <MessageSquare size={13} />
-                              <span>{session.provider === "claude" && "Claude · "}{session.title}</span>
+                              <i aria-hidden="true" className={"chat-brand chat-brand-" + (session.provider ?? "codex")} />
+                              <span>{session.provider === "claude" ? "Claude · " : session.provider === "gemini" ? "Gemini · " : ""}{session.title}</span>
                               <small>{formatRelativeTime(session.updatedAt)}前</small>
                             </button>
-                            {!isTauriRuntime() && session.provider !== "claude" && <CopySessionLink projectId={project.id}
+                            {!isTauriRuntime() && (session.provider ?? "codex") === "codex" && <CopySessionLink projectId={project.id}
                               sessionId={session.id} title={session.title} />}
                           </div>
                         ))}

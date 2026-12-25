@@ -811,6 +811,14 @@ textarea {
   font: inherit;
 }
 
+.chat-brand { flex: none; width: 17px; height: 17px; background: center / contain no-repeat; }
+.chat-brand-codex { background-image: url("@lobehub/icons-static-svg/icons/codex-color.svg"); }
+.chat-brand-claude { background-image: url("@lobehub/icons-static-svg/icons/claude-color.svg"); }
+.chat-brand-dsh { background-image: url("@lobehub/icons-static-svg/icons/deepseek-color.svg"); }
+.chat-brand-grok { background: currentColor; mask: url("@lobehub/icons-static-svg/icons/grok.svg") center / contain no-repeat; }
+.chat-brand-gemini { background-image: url("@lobehub/icons-static-svg/icons/gemini-color.svg"); }
+.project-session-item > .chat-brand { width: 15px; height: 15px; }
+
 .project-session-item {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;

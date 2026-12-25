@@ -80,9 +80,13 @@ pub(super) fn request(
     action: &str,
     r: &Value,
 ) -> Response {
-    let history = if action == "open" && provider == "claude" && !r["threadId"].is_null() {
-        let id = Uuid::parse_str(r["threadId"].as_str().unwrap_or_default()).map_err(|_| "Claude 会话 ID 无效")?.to_string();
-        Some((id.clone(), super::claude_history::restore(cwd, &id)?))
+    let history = if action == "open" && matches!(provider, "claude" | "gemini") && !r["threadId"].is_null() {
+        let id = Uuid::parse_str(r["threadId"].as_str().unwrap_or_default()).map_err(|_| "CLI 会话 ID 无效")?.to_string();
+        let data = match provider {
+            "gemini" => super::gemini_history::restore(cwd, &id)?,
+            _ => super::claude_history::restore(cwd, &id)?,
+        };
+        Some((id, data))
     } else { None };
     let mut all = registry().lock().unwrap();
     if action == "open" {
@@ -155,16 +159,12 @@ pub(super) fn request(
                 .to_owned();
             let model = r["model"].as_str().unwrap_or_default().to_owned();
             let effort = r["effort"].as_str().unwrap_or_default().to_owned();
-            if (provider != "claude" && !model.is_empty())
-                || (provider == "dsh" && !effort.is_empty())
-                || (provider == "grok"
-                    && !matches!(effort.as_str(), "" | "low" | "medium" | "high"))
-                || !matches!(model.as_str(), "" | "sonnet" | "opus" | "haiku")
-                || !matches!(
-                    effort.as_str(),
-                    "" | "low" | "medium" | "high" | "xhigh" | "max"
-                )
-            {
+            let approval = match (provider, r["approvalMode"].as_str()) {
+                ("gemini", Some(mode @ ("default" | "plan" | "auto_edit" | "yolo"))) => mode.to_owned(),
+                ("gemini", Some(_)) => return Err("Gemini 权限模式无效".into()),
+                _ => "default".to_owned(),
+            };
+            if !claude_cli::valid_options(provider, &model, &effort) {
                 return Err("CLI 模型或强度无效".into());
             }
             if chat.native_id.is_empty() {
@@ -196,10 +196,11 @@ pub(super) fn request(
                     &text,
                     &model,
                     &effort,
+                    &approval,
                     &cancel,
                     |delta| {
                         let mut all = registry().lock().unwrap();
-                        let Some(chat) = all.get_mut(&id) else { return };
+                        let Some(chat) = all.get_mut(&id).filter(|c| Arc::ptr_eq(&c.cancel, &cancel)) else { return };
                         if chat.partial.len() + delta.len() > MAX_BYTES {
                             cancel.store(true, Ordering::Release);
                             return;
@@ -210,13 +211,16 @@ pub(super) fn request(
                         }
                     },
                 );
+                // A failed or interrupted first turn may already have created its CLI session.
+                let recorded = provider == "gemini" && !resume && result.is_err()
+                    && super::gemini_history::restore(&cwd, &native).is_ok();
                 let mut all = registry().lock().unwrap();
-                let Some(chat) = all.get_mut(&id) else { return };
+                let Some(chat) = all.get_mut(&id).filter(|c| Arc::ptr_eq(&c.cancel, &cancel)) else { return };
                 let reply = std::mem::take(&mut chat.partial);
                 if let Ok(native) = &result {
                     chat.native_id = native.clone();
                     chat.resume = true;
-                } else if !reply.is_empty() && provider != "dsh" {
+                } else if recorded || (!reply.is_empty() && provider != "dsh") {
                     chat.resume = true;
                 }
                 let turn = chat.turns.last_mut().unwrap();

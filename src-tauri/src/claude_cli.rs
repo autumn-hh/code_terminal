@@ -18,7 +18,7 @@ pub(super) fn available(provider: &str) -> bool {
 }
 
 fn command(provider: &str) -> Result<Command, String> {
-    if !matches!(provider, "claude" | "grok" | "dsh") {
+    if provider != "codex" && !super::LOCAL_PROVIDERS.contains(&provider) {
         return Err("不支持的 CLI".into());
     }
     // Resolve from absolute PATH entries, never from the project working directory.
@@ -48,6 +48,48 @@ struct Reply {
 }
 
 impl Reply {
+    fn receive_gemini(
+        &mut self,
+        msg: Value,
+        emit: &mut impl FnMut(String),
+    ) -> Result<bool, String> {
+        match msg["type"].as_str() {
+            Some("init") => {
+                if msg["session_id"].as_str() != Some(self.session.as_str()) {
+                    return Err("Gemini CLI 返回的会话 ID 与请求不一致".into());
+                }
+            }
+            Some("message") if msg["role"] == "assistant" => {
+                if let Some(text) = msg["content"].as_str().filter(|s| !s.is_empty()) {
+                    if msg["delta"] == true {
+                        self.streamed = true;
+                        emit(text.to_owned());
+                    } else {
+                        self.fallback = text.to_owned();
+                    }
+                }
+            }
+            Some("error") if msg["severity"] == "warning" => {}
+            Some("result") if msg["status"] == "success" => {
+                if !self.streamed && !self.fallback.is_empty() {
+                    emit(std::mem::take(&mut self.fallback));
+                }
+                return Ok(true);
+            }
+            Some("error" | "result") => {
+                return Err(msg["error"]["message"]
+                    .as_str()
+                    .or_else(|| msg["message"].as_str())
+                    .unwrap_or("Gemini CLI 请求失败，请检查登录和模型配置")
+                    .chars()
+                    .take(500)
+                    .collect());
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
+
     fn receive(&mut self, msg: Value, emit: &mut impl FnMut(String)) -> Result<bool, String> {
         match msg["type"].as_str() {
             Some("error") => {
@@ -129,6 +171,30 @@ fn dsh_session(id: &str) -> Result<String, String> {
     Ok(format!("session-{uuid}"))
 }
 
+pub(super) fn valid_gemini_model(model: &str) -> bool {
+    model.len() <= 128
+        && model
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && model
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+}
+
+pub(super) fn valid_options(provider: &str, model: &str, effort: &str) -> bool {
+    match provider {
+        "claude" => {
+            matches!(model, "" | "sonnet" | "opus" | "haiku")
+                && matches!(effort, "" | "low" | "medium" | "high" | "xhigh" | "max")
+        }
+        "grok" => model.is_empty() && matches!(effort, "" | "low" | "medium" | "high"),
+        "dsh" => model.is_empty() && effort.is_empty(),
+        "gemini" => effort.is_empty() && (model.is_empty() || valid_gemini_model(model)),
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     provider: &str,
@@ -138,19 +204,13 @@ pub(super) fn run(
     text: &str,
     model: &str,
     effort: &str,
+    approval: &str,
     cancel: &AtomicBool,
     mut emit: impl FnMut(String),
 ) -> Result<String, String> {
-    let valid = match provider {
-        "claude" => {
-            matches!(model, "" | "sonnet" | "opus" | "haiku")
-                && matches!(effort, "" | "low" | "medium" | "high" | "xhigh" | "max")
-        }
-        "grok" => model.is_empty() && matches!(effort, "" | "low" | "medium" | "high"),
-        "dsh" => model.is_empty() && effort.is_empty(),
-        _ => false,
-    };
-    if !valid {
+    if !valid_options(provider, model, effort)
+        || !matches!(approval, "default" | "plan" | "auto_edit" | "yolo")
+    {
         return Err("无效的 CLI、模型或强度".into());
     }
     if cancel.load(Ordering::Acquire) {
@@ -177,15 +237,23 @@ pub(super) fn run(
         reply.session = Uuid::parse_str(id)
             .map_err(|_| "无效的会话 ID")?
             .to_string();
-        if provider == "grok" {
-            cmd.args(["-p", "--output-format", "streaming-messages-json"]);
+        if provider == "gemini" {
+            // Piped stdin selects headless mode and keeps prompts out of cmd.exe arguments.
+            cmd.args([
+                "--output-format",
+                "stream-json",
+                "--approval-mode",
+                approval,
+            ]);
         } else {
-            cmd.args(["--print", "--verbose", "--output-format", "stream-json"]);
+            if provider == "grok" {
+                cmd.args(["-p", "--output-format", "streaming-messages-json"]);
+            } else {
+                cmd.args(["--print", "--verbose", "--output-format", "stream-json"]);
+            }
+            cmd.args(["--include-partial-messages", "--permission-mode", "dontAsk"]);
         }
         cmd.args([
-            "--include-partial-messages",
-            "--permission-mode",
-            "dontAsk",
             if resume { "--resume" } else { "--session-id" },
             &reply.session,
         ]);
@@ -240,7 +308,12 @@ pub(super) fn run(
         }
         match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(msg) => {
-                if reply.receive(msg, &mut emit)? {
+                let done = if provider == "gemini" {
+                    reply.receive_gemini(msg, &mut emit)?
+                } else {
+                    reply.receive(msg, &mut emit)?
+                };
+                if done {
                     // Let the CLI flush its transcript without waiting indefinitely
                     // for stdout inherited by a background helper.
                     for _ in 0..50 {
@@ -256,9 +329,12 @@ pub(super) fn run(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => {
+                if provider == "gemini" {
+                    return Err("Gemini CLI 提前退出，请在该项目终端运行 gemini，检查登录、工作区信任和 CLI 版本。".into());
+                }
                 return Err(format!(
                     "{provider} 提前退出，请在工作台主机终端检查登录、模型和强度设置。"
-                ))
+                ));
             }
         }
     }
@@ -268,6 +344,58 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn gemini_validates_model_before_spawning() {
+        assert!(valid_options("gemini", "", ""));
+        assert!(valid_options("gemini", "gemini-2.5-pro", ""));
+        assert!(!valid_options("gemini", "auto", "high"));
+        for id in ["--yolo", "auto&exit", "%TEMP%", "a b", "a\nb", "a/b"] {
+            assert!(!valid_options("gemini", id, ""));
+        }
+    }
+
+    #[test]
+    fn gemini_only_emits_assistant_text_once() {
+        let session = Uuid::new_v4().to_string();
+        let mut reply = Reply {
+            session: session.clone(),
+            ..Default::default()
+        };
+        let mut out = String::new();
+        let mut emit = |s: String| out.push_str(&s);
+        for event in [
+            json!({"type":"init","session_id":session}),
+            json!({"type":"message","role":"user","content":"prompt"}),
+            json!({"type":"message","role":"assistant","content":"答","delta":true}),
+            json!({"type":"tool_result","output":"hidden"}),
+            json!({"type":"error","severity":"warning","message":"retry"}),
+            json!({"type":"message","role":"assistant","content":"案","delta":true}),
+            json!({"type":"message","role":"assistant","content":"答案"}),
+        ] {
+            assert!(!reply.receive_gemini(event, &mut emit).unwrap());
+        }
+        assert!(reply
+            .receive_gemini(json!({"type":"result","status":"success"}), &mut emit)
+            .unwrap());
+        assert_eq!(out, "答案");
+        assert_eq!(reply.session, session);
+        assert!(reply
+            .receive_gemini(
+                json!({"type":"init","session_id":"other"}),
+                &mut |_| panic!()
+            )
+            .is_err());
+        assert_eq!(
+            reply
+                .receive_gemini(
+                    json!({"type":"result","status":"error","error":{"message":"未登录"}}),
+                    &mut |_| panic!()
+                )
+                .unwrap_err(),
+            "未登录"
+        );
+    }
 
     #[test]
     fn dsh_returns_final_text_once_and_retains_session() {

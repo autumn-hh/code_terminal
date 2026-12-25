@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
         CODE_TERMINAL_DIST=str(root / "dist"),
         CODE_TERMINAL_TOKEN=token,
         CODEX_HOME=str(d / "cli"),
+        GEMINI_CLI_HOME=tmp,
     )
     (d / "cli").mkdir()
     # Fixed local fixtures shadow external CLIs and never contact a provider.
@@ -32,7 +33,18 @@ name, *args = sys.argv[1:]
 text = sys.stdin.read()
 assert text in ("first", "second")
 state = Path(name + ".session")
-if name == "dsh":
+if name == "gemini":
+    assert args[args.index("--model") + 1] == "flash"
+    assert args[args.index("--output-format") + 1] == "stream-json"
+    assert args[args.index("--approval-mode") + 1] == ("default" if text == "first" else "auto_edit")
+    if text == "first":
+        state.write_text(args[args.index("--session-id") + 1])
+    else:
+        assert args[args.index("--resume") + 1] == state.read_text()
+    print(json.dumps(dict(type="init", session_id=state.read_text())))
+    print(json.dumps(dict(type="message", role="assistant", content=text, delta=True)))
+    print(json.dumps(dict(type="result", status="success")))
+elif name == "dsh":
     sid = "session-00000000-0000-4000-8000-000000000001"
     assert args[:2] == ["headless", "--json"] and args[-1] == "-"
     assert "read-only" in args and "--effort" not in args
@@ -54,7 +66,7 @@ else:
 """,
         encoding="utf8",
     )
-    providers = ("claude", "grok", "dsh")
+    providers = ("claude", "grok", "dsh", "gemini")
     for provider in providers:
         shim = d / (provider + (".cmd" if os.name == "nt" else ""))
         command = f'"{sys.executable}" "{fake}" {provider} '
@@ -69,6 +81,7 @@ else:
     import http.server, threading
 
     slow = threading.Event()
+    slow_started = threading.Event()
     efforts = []
 
     class Backend(http.server.BaseHTTPRequestHandler):
@@ -81,6 +94,7 @@ else:
                 efforts.append(json.loads(body).get("reasoning", {}).get("effort"))
             print("local model request", self.path)
             if slow.is_set():
+                slow_started.set()
                 time.sleep(5)
                 return
             self.send_response(200)
@@ -193,6 +207,7 @@ wire_api = "responses"
         )
         print("auth ok")
         assert set(chat("providers")) == {"codex", *providers}
+        assert "flash" in chat("geminiModels", provider="gemini")
         for provider in providers:
             sid = chat("open", provider=provider)["sessionId"]
             opts = {"provider": provider, "sessionId": sid}
@@ -201,8 +216,9 @@ wire_api = "responses"
                     "send",
                     **opts,
                     text=message,
-                    model="sonnet" if provider == "claude" else None,
-                    effort="high" if provider != "dsh" else None,
+                    model={"claude": "sonnet", "gemini": "flash"}.get(provider),
+                    effort="high" if provider in ("claude", "grok") else None,
+                    approvalMode="auto_edit" if message == "second" else None,
                 )
                 for _ in range(100):
                     snap = chat("snapshot", **opts)
@@ -265,6 +281,7 @@ wire_api = "responses"
             assert data["thread"]["turns"][-1]["items"][-1]["text"] == "hello test"
             slow.set()
             reply = chat("send", sessionId=sid, text="interrupt test")
+            assert slow_started.wait(4), "Codex has not reached the mock model"
             chat("interrupt", sessionId=sid, turnId=reply["turn"]["id"])
             for _ in range(50):
                 events = chat("poll", sessionId=sid, after=0)["events"]

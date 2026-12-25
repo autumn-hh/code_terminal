@@ -19,6 +19,9 @@ use uuid::Uuid;
 mod claude_chat;
 #[path = "claude_history.rs"]
 mod claude_history;
+#[path = "gemini_history.rs"]
+mod gemini_history;
+const LOCAL_PROVIDERS: [&str; 4] = ["claude", "gemini", "dsh", "grok"];
 #[path = "claude_cli.rs"]
 mod claude_cli;
 
@@ -472,14 +475,15 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Resp
     let action = request["action"].as_str().ok_or("缺少对话操作")?;
     if action == "claudeHistory" { return Ok(claude_history::list(cwd)); }
     if action == "claudeModels" { return Ok(claude_history::models(cwd)); }
+    if action == "geminiHistory" { return Ok(gemini_history::list(cwd)); }
+    if action == "geminiModels" { return Ok(gemini_history::models(cwd)); }
     if action == "providers" {
-        return Ok(json!(["codex", "claude", "dsh", "grok"]
-            .into_iter()
-            .filter(|name| *name == "codex" || claude_cli::available(name))
+        return Ok(json!(std::iter::once("codex").chain(LOCAL_PROVIDERS)
+            .filter(|name| claude_cli::available(name))
             .collect::<Vec<_>>()));
     }
     match request.get("provider").and_then(Value::as_str) {
-        Some(provider @ ("claude" | "grok" | "dsh")) => {
+        Some(provider) if LOCAL_PROVIDERS.contains(&provider) => {
             return claude_chat::request(provider, project_id, cwd, action, &request)
         }
         Some("codex") | None => (),
