@@ -17,6 +17,7 @@ type Session = { sessionId: string; threadId: string; cursor: number; seen: numb
 export class RoomSessions {
   private idle = new Map<string, Session>();
   private drafts = new Map<string, Post>();
+  get draftCount() { return this.drafts.size; }
   constructor(private projectId: string, private invoke: Invoke) {}
 
   clear() {

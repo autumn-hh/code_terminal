@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessagesSquare, Plus, Users } from "lucide-react";
 import { RoomMembers } from "./RoomMembers";
+import { RoomTemplates } from "./RoomTemplates";
 import { MessageBody } from "./ChatMessages";
-import { advance, brands, context, createRoom, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
+import { advance, brands, context, createRoom, DiscussionBudget, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
 import { RoomSessions } from "./roomTransport";
 import { invoke } from "./tauriRuntime";
 import "./codexChat.css";
@@ -37,6 +38,9 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   useEffect(() => () => sessions.clear(), [sessions]);
   const [membersOpen, setMembersOpen] = useState(true);
   const [queue, setQueue] = useState<Job[]>([]);
+  const budget = useRef<DiscussionBudget>();
+  const [used, setUsed] = useState(0);
+  const [notice, setNotice] = useState("");
   const [paused, setPaused] = useState(false);
   const [completed, setCompleted] = useState(0);
   const [partial, setPartial] = useState("");
@@ -73,12 +77,38 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     setQueue(posts.length ? queue.slice(jobs.length) : []);
   }
 
+  function finishBudget(reason: string) {
+    const posts = sessions.publishDrafts(queue.filter(j => j.phase === "independent"));
+    if (posts.length) update({ posts: [...room.posts, ...posts] });
+    start([]);
+    setNotice(reason + "，已保留完成的发言。");
+  }
+
   useEffect(() => {
-    if (!job || paused || !speaker) return;
+    if (!job || !speaker) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const run = budget.current;
+    const expire = () => {
+      controller.abort();
+      finishBudget("已到讨论时限");
+    };
+    const timeout = run && Number.isFinite(run.deadline)
+      ? window.setTimeout(expire, Math.max(0, run.deadline - Date.now())) : undefined;
     const timer = window.setTimeout(async () => {
+      if (paused || signal.aborted) return;
       try {
+        if (run) {
+          const action = run.reserve(queue, parallel ? room.members.length - sessions.draftCount : 1);
+          if (action === "timeout") return expire();
+          if (action === "stop") return finishBudget("剩余发言额度不足");
+          if (action === "summarize") {
+            setNotice("最后一次发言已留给主持人总结。");
+            setQueue(queue.filter(j => j.summary));
+            return;
+          }
+          setUsed(run.used);
+        }
         if (parallel) {
           const errors = await sessions.independent(room, queue.filter(j => j.phase === "independent"), signal, setCompleted);
           if (signal.aborted) return;
@@ -103,10 +133,14 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
         if (!signal.aborted) setPartial("");
       }
     }, 100);
-    return () => { clearTimeout(timer); controller.abort(); };
+    return () => { clearTimeout(timer); clearTimeout(timeout); controller.abort(); };
   }, [sessions, room, queue, paused, job, speaker]);
 
-  function start(next: Job[]) {
+  function start(next: Job[], fresh = false) {
+    if (fresh || !next.length) {
+      budget.current = fresh && smart ? new DiscussionBudget(room) : undefined;
+      setUsed(0); setNotice("");
+    }
     sessions.discardDrafts();
     setCompleted(0);
     votes.current.clear();
@@ -122,7 +156,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
       if (missing) throw new Error("主机未检测到 " + brands[missing.provider] + "，请先更换成员连接。");
       const message = recipient && !text.startsWith("@") ? "@" + executor.name + " " + text : text;
       update({ posts: [...room.posts, { name: "我", text: message }] });
-      setDraft(""); start(next);
+      setDraft(""); start(next, true);
     } catch (err) { setError(String(err)); }
   }
   function select(next: Room) {
@@ -137,7 +171,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
         const posts = sessions.publishDrafts(queue.filter(j => j.phase === "independent"));
         update({ posts: [...room.posts, ...posts] });
       }
-      start([{ id: room.members[0].id, round: 1, summary: true }]);
+      start([{ id: room.members[0].id, round: 1, summary: true }], !locked);
     } catch (err) { setError(String(err)); }
   }
   return <div className="discussion-room">
@@ -152,6 +186,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             {rooms.map((r,i) => <option key={r.id} value={r.id}>{r.posts[0]?.text.slice(0,42) || "新讨论 " + (rooms.length-i)}</option>)}
           </select>
           <button disabled={locked || !!draft} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
+          <RoomTemplates projectId={projectId} room={room} disabled={locked || !!draft} onCreate={select} />
           <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : "只读讨论 · 本地保存"}</small>
         </header>
         <div className="room-log chat-messages" ref={log} onScroll={e => {
@@ -168,6 +203,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             <MessageBody text={partial || "正在思考…"}/></article>}
         </div>
         <footer className="room-compose">
+          {notice && <small className="room-progress" role="status">{notice}</small>}
           {error && <p role="alert">{error}</p>}
           <div className="room-actions">
             {locked ? <>
@@ -189,7 +225,18 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             </>}
             <button disabled={(parallel && !completed) || !room.posts.length || !!job?.summary || !!draft} onClick={summary}>立即总结</button>
           </div>
-          {smart && !locked && <small className="room-progress">全员并行分析 → 交叉评审 → 主持人决策 · 全员最多 {rounds * room.members.length + Number(room.summarize)} 次发言，单独点名仅 1 次</small>}
+          {smart && !locked && <div className="room-actions room-budget">
+            <label>发言上限<select value={room.maxSpeeches ?? ""} onChange={e => update({ maxSpeeches: Number(e.target.value) || undefined })}>
+              <option value="">按轮数</option>
+              {Array.from({length: 97}, (_, i) => i + 5).map(n => <option key={n} value={n}>{n} 次</option>)}
+            </select></label>
+            <label>时间上限<select value={room.maxMinutes ?? ""} onChange={e => update({ maxMinutes: Number(e.target.value) || undefined })}>
+              <option value="">不限</option>
+              {Array.from({length: 120}, (_, i) => i + 1).map(n => <option key={n} value={n}>{n} 分钟</option>)}
+            </select></label>
+            <small>全员计划最多 {Math.min(room.maxSpeeches ?? Infinity, rounds * room.members.length + Number(room.summarize))} 次 · 重试计次，暂停计时</small>
+          </div>}
+          {smart && locked && <small className="room-progress">已安排 {used}{room.maxSpeeches ? " / " + room.maxSpeeches : ""} 次发言{room.maxMinutes && budget.current ? " · 截止 " + new Date(budget.current.deadline).toLocaleTimeString() : ""}</small>}
           <textarea aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : "输入讨论主题，或 @成员名 单独提问"}
             value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }

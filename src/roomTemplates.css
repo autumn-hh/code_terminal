@@ -1,0 +1,30 @@
+.room-templates {
+  color: var(--terminal-fg);
+  background: var(--terminal-panel);
+  border: 1px solid var(--terminal-border);
+  border-radius: 16px;
+  padding: 18px;
+  box-sizing: border-box;
+  width: min(440px, 94vw);
+  max-height: 80dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.room-templates::backdrop { background: rgb(0 0 0 / 40%); }
+.touch-keyboard-open .room-bar:has(.room-templates[open]) { display: flex; }
+.room-templates :is(div, form) { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.room-templates p { color: var(--terminal-muted); line-height: 1.6; margin: 8px 0; font-size: 13px; }
+.room-templates p[role=alert] { color: color-mix(in srgb, #dc3545 70%, var(--terminal-fg)); }
+.room-templates section { border-top: 1px solid var(--terminal-border); margin-top: 14px; padding-top: 14px; }
+.room-templates input {
+  min-width: 0;
+  flex: 1 1 140px;
+  border: 1px solid var(--terminal-border);
+  border-radius: 8px;
+  padding: 8px;
+  color: inherit;
+  background: var(--terminal-bg);
+}
+.room-templates :is(input, button):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
+.room-main .room-templates :is(section, form) button:last-child { border-color: var(--terminal-accent); }

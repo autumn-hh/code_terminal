@@ -8,7 +8,34 @@ export const modes = {
 export type Room = {
   id: string; members: Member[]; posts: Post[]; mode: keyof typeof modes;
   rounds: number; summarize: boolean; consensus: boolean;
+  maxSpeeches?: number; maxMinutes?: number;
 };
+
+// One run starts with a user message. Retries and manual summaries share its budget.
+export class DiscussionBudget {
+  used = 0;
+  readonly limit: number;
+  readonly deadline: number;
+
+  constructor(room: Room, now = Date.now()) {
+    const { maxSpeeches, maxMinutes } = room;
+    this.limit = maxSpeeches && Number.isInteger(maxSpeeches) && maxSpeeches >= 5 && maxSpeeches <= 101
+      ? maxSpeeches : Infinity;
+    this.deadline = maxMinutes && Number.isInteger(maxMinutes) && maxMinutes >= 1 && maxMinutes <= 120
+      ? now + maxMinutes * 60000 : Infinity;
+  }
+
+  reserve(jobs: Job[], count: number, now = Date.now()) {
+    if (now >= this.deadline) return "timeout";
+    const left = this.limit - this.used;
+    if (count > left) return "stop";
+    if (count === left && jobs[0]?.phase !== "independent" && !jobs[0]?.summary && jobs.some(j => j.summary)) {
+      return "summarize";
+    }
+    this.used += count;
+    return "run";
+  }
+}
 export const brands: Record<string,string> = { codex: "Codex", claude: "Claude", gemini: "Gemini", dsh: "DSH" };
 export function createRoom(seeds: {provider?:string;model?:string}[]): Room {
   const members = [0,1].map((i) => {
@@ -36,6 +63,9 @@ export function schedule(room: Room, text: string, recipient: string): Job[] {
   const id = mention ? (mention === "所有人" ? "" : room.members.find((m) => m.name === mention)?.id) : recipient;
   if (id === undefined || (id && !room.members.some((m) => m.id === id))) throw new Error("找不到点名的成员，请检查名称。");
   if (id) return [{ id, round: 1 }];
+  if (room.mode === "smart" && room.summarize && new DiscussionBudget(room).limit <= room.members.length) {
+    throw new Error("发言上限只够全员首轮分析，请提高上限或关闭自动总结。");
+  }
   if (room.mode === "manual" && !mention) throw new Error("请先点名成员，或输入 @所有人。");
   const jobs: Job[] = [];
   const rounds = room.mode === "smart" ? smartRounds(room)

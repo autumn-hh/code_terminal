@@ -34,6 +34,9 @@
   overflow-wrap: anywhere;
 }
 .room-main select { min-width: 0; max-width: min(46%, 250px); text-overflow: ellipsis; }
+.room-budget { margin-top: 6px; font-size: 12px; color: var(--terminal-muted); }
+.room-budget label select { max-width: 100%; }
+.room-budget small { font-size: inherit; overflow-wrap: anywhere; }
 .room-main :is(select,button):enabled:hover { border-color: var(--terminal-accent); }
 .room-main :disabled { opacity: .5; cursor: default; }
 .room-log { flex: 1; min-height: 0; overflow: auto; padding: 18px max(14px, (100% - 820px)/2); scrollbar-width: thin; }

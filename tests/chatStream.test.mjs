@@ -20,7 +20,53 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
   assert.equal(projectChats(states, "other").busy, false);
 });
 
-import { advance, context, createRoom, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
+import { advance, context, createRoom, DiscussionBudget, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
+import { makeTemplate, parseTemplates, roomFromTemplate } from "../.test-dist/teamTemplates.js";
+
+test("team templates retain role and limits without history or private sessions", () => {
+  const room = { ...createRoom([]), mode: "smart", maxMinutes: 10, maxSpeeches: 15 };
+  room.posts.push({ name: "我", text: "private" });
+  Object.assign(room.members[0], { rolePrompt: "design", sessionId: "private" });
+  const team = makeTemplate(" Design ", room);
+  assert.doesNotMatch(JSON.stringify(team), /private|posts|sessionId/);
+  const teams = parseTemplates(JSON.stringify([null, { ...team, name: "bad", maxMinutes: -1 }, team, team]));
+  assert.deepEqual(teams, [team]);
+  const fresh = roomFromTemplate(teams[0]);
+  assert.deepEqual(fresh.posts, []);
+  assert.equal(fresh.members[0].rolePrompt, "design");
+  assert.equal(fresh.maxSpeeches, 15);
+  assert.equal(fresh.maxMinutes, 10);
+  fresh.members[0].name = "Other";
+  assert.notEqual(team.members[0].name, "Other");
+});
+
+test("speech limit counts retries, protects the final summary and never splits a batch", () => {
+  const room = { ...createRoom([]), mode: "smart", maxSpeeches: 5 };
+  const jobs = schedule(room, "topic", "");
+  const run = new DiscussionBudget(room);
+  assert.equal(run.reserve(jobs, 2), "run");
+  assert.equal(run.reserve(jobs, 1), "run");
+  assert.equal(run.reserve(jobs.slice(2), 1), "run");
+  assert.equal(run.reserve(jobs, 2), "stop");
+  assert.equal(run.reserve(jobs.slice(3), 1), "summarize");
+  assert.equal(run.reserve(jobs.slice(-1), 1), "run");
+  assert.equal(run.reserve(jobs.slice(-1), 1), "stop");
+  assert.equal(run.used, 5);
+  for (let i = 2; i < 5; i++) room.members.push({ ...room.members[0], id: String(i), name: "member" + i });
+  assert.throws(() => schedule(room, "topic", ""), /提高上限/);
+  assert.equal(schedule(room, "topic", "0").length, 1);
+  assert.equal(schedule({ ...room, summarize: false }, "topic", "")[0].phase, "independent");
+});
+
+test("wall clock budget expires across a pause and disabled limits preserve old rooms", () => {
+  const room = createRoom([]);
+  const jobs = schedule(room, "topic", "");
+  const run = new DiscussionBudget({ ...room, maxMinutes: 1 }, 1000);
+  assert.equal(run.reserve(jobs, 1, 60999), "run");
+  assert.equal(run.reserve(jobs, 1, 61000), "timeout");
+  assert.equal(run.used, 1);
+  assert.equal(new DiscussionBudget(room).reserve(jobs, 101, 1e15), "run");
+});
 import { RoomSessions } from "../.test-dist/roomTransport.js";
 
 function discussionFixture(provider = "codex") {
