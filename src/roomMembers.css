@@ -1,0 +1,47 @@
+.room-members {
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.room-members, .room-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 6px;
+}
+.room-member {
+  padding: 8px;
+  border: 1px solid var(--terminal-border);
+  border-radius: 12px;
+  background: var(--terminal-panel);
+}
+.room-member-line {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.room-members button, .room-member input {
+  min-width: 0;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--terminal-fg);
+  font-size: 13px;
+  padding: 0 6px;
+}
+.room-members button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.room-member input, .room-member .chat-picker { flex: 1 1 0; width: 0; }
+.room-member input { border-color: var(--terminal-border); text-overflow: ellipsis; }
+.room-member .chat-model { flex-grow: 1.3; }
+.room-members button:enabled:hover, .room-members button[aria-expanded=true] {
+  background: color-mix(in srgb, var(--terminal-accent) 12%, transparent);
+}
+.room-members button:disabled { opacity: .58; cursor: default; }
+.room-members :is(input,button):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
+.room-members small { font-size: 12px; color: var(--terminal-muted); overflow-wrap: anywhere; }
+.room-member input[aria-invalid=true] { border-color: #d87354; }

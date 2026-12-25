@@ -120,7 +120,7 @@ const markdownComponents: Components = {
     ),
 };
 
-const MessageBody = memo(function MessageBody({ text }: { text: string }) {
+export const MessageBody = memo(function MessageBody({ text }: { text: string }) {
   return (
     <div className="chat-markdown">
       <Markdown

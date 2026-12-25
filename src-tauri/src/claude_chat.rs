@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 struct Chat {
     provider: String,
+    discussion: bool,
     native_id: String,
     project: String,
     cwd: String,
@@ -42,7 +43,7 @@ impl Chat {
         }
         json!({
             "sessionId":id, "thread":{"id":id,"turns":turns},
-            "sandbox":{"type":if self.provider == "dsh" {"readOnly"} else {"dontAsk"}},
+            "sandbox":{"type":if self.discussion || self.provider == "dsh" {"readOnly"} else {"dontAsk"}},
             "model":self.model,"effort":self.effort,"cursor":self.stream.cursor,
             "activeTurnId":self.stream.active_turn
         })
@@ -80,6 +81,12 @@ pub(super) fn request(
     action: &str,
     r: &Value,
 ) -> Response {
+    let discussion = r["discussion"] == true;
+    if action == "open" && discussion
+        && (!matches!(provider, "claude" | "gemini" | "dsh") || !r["threadId"].is_null())
+    {
+        return Err("只读讨论需要支持该模式的新会话".into());
+    }
     let history = if action == "open" && matches!(provider, "claude" | "gemini") && !r["threadId"].is_null() {
         let id = Uuid::parse_str(r["threadId"].as_str().unwrap_or_default()).map_err(|_| "CLI 会话 ID 无效")?.to_string();
         let data = match provider {
@@ -107,6 +114,7 @@ pub(super) fn request(
         let (id, mut data) = history.unwrap_or_else(|| (Uuid::new_v4().to_string(), json!({})));
         let chat = Chat {
             provider: provider.into(),
+            discussion,
             native_id: id.clone(),
             project: project.into(),
             cwd: cwd.into(),
@@ -160,6 +168,7 @@ pub(super) fn request(
             let model = r["model"].as_str().unwrap_or_default().to_owned();
             let effort = r["effort"].as_str().unwrap_or_default().to_owned();
             let approval = match (provider, r["approvalMode"].as_str()) {
+                ("gemini" | "claude", _) if chat.discussion => "plan".to_owned(),
                 ("gemini", Some(mode @ ("default" | "plan" | "auto_edit" | "yolo"))) => mode.to_owned(),
                 ("gemini", Some(_)) => return Err("Gemini 权限模式无效".into()),
                 _ => "default".to_owned(),

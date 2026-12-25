@@ -96,8 +96,12 @@ export interface ChatTarget {
   threadId?: string;
   title?: string;
   serial: number;
+  initialDraft?: string;
+  initialModel?: string;
 }
 export interface ChatStatus {
+  model?: string;
+  hasDraft?: boolean;
   provider?: Provider;
   busy: boolean;
   threadId?: string;
@@ -159,9 +163,9 @@ export function CodexChat({
   const [effort, setEffort] = useState(() => preference(key + ".effort"));
   const [stream, setStream] = useState<Stream>(empty);
   const [session, setSession] = useState("");
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(target?.initialDraft ?? "");
   const [paths, setPaths] = useState<string[]>([]);
-  const [model, setModel] = useState("");
+  const [model, setModel] = useState(target?.initialModel ?? "");
   const [loadingModels, setLoadingModels] = useState(false);
   const [models, setModels] = useState<Model[]>(() => cachedModels(catalog));
   const catalogRequest = useRef(0);
@@ -243,16 +247,17 @@ export function CodexChat({
   }, [installed?.includes("claude"), project.id]);
   const prompt = stream.pending[0];
   const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
+  const hasDraft = !!draft || !!paths.length;
   const live = useRef(false);
   live.current = !!active || busy;
   useEffect(() => {
     current.current.onStatus({
-      provider,
+      provider, model, hasDraft,
       busy: !!active || busy,
       threadId: hasHistory ? threadId : undefined,
       pending: !!prompt,
     });
-  }, [active, busy, threadId, prompt, provider]);
+  }, [active, busy, threadId, prompt, provider, model, hasDraft]);
 
   function adopt(data: Snapshot) {
     const { sessionId, thread } = data;
@@ -336,8 +341,8 @@ export function CodexChat({
         saved = other;
         remember(key, other);
       }
-      if (!resume && (!saved || (!retry && target?.serial && !target.provider))) {
-        if (saved && !retry && target?.serial && !target.provider) {
+      if (!resume && (!saved || (!retry && target?.serial && (!target.provider || target.initialDraft)))) {
+        if (saved && !retry && target?.serial && (!target.provider || target.initialDraft)) {
           remember(key);
           void call({ action: "close", sessionId: saved.sessionId }).catch(() => {});
         }

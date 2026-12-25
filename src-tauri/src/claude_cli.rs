@@ -252,6 +252,10 @@ pub(super) fn run(
                 cmd.args(["--print", "--verbose", "--output-format", "stream-json"]);
             }
             cmd.args(["--include-partial-messages", "--permission-mode", "dontAsk"]);
+            if provider == "claude" && approval == "plan" {
+                // dontAsk alone still permits tools approved by local settings.
+                cmd.args(["--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--no-session-persistence"]);
+            }
         }
         cmd.args([
             if resume { "--resume" } else { "--session-id" },

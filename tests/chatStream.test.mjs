@@ -20,6 +20,51 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
   assert.equal(projectChats(states, "other").busy, false);
 });
 
+import { advance, context, createRoom, promptFor, schedule } from "../.test-dist/roomLogic.js";
+
+test("discussion only seeds public model choices and gives duplicate providers distinct names", () => {
+  const room = createRoom([{ provider: "codex", model: "local", threadId: "private" }, {provider:"codex"}]);
+  assert.equal(room.members[0].model, "local");
+  assert.notEqual(room.members[0].name, room.members[1].name);
+  assert.equal(JSON.stringify(room).includes("private"), false);
+  assert.equal(schedule(room, "question", "").length, 7);
+  assert.equal(schedule({...room, rounds:50}, "question", "").length, 11);
+  assert.equal(schedule(room, "@Codex2，评审", "")[0].id, "1");
+  assert.throws(() => schedule(room, "@missing question", ""));
+  assert.throws(() => schedule({...room,mode:"manual"}, "question", ""));
+  assert.equal(schedule({...room,mode:"manual"}, "@所有人 question", "").length, 2);
+});
+
+test("discussion shares completed posts and stops on unanimous agreement with one summary", () => {
+  const room = createRoom([]);
+  let jobs = schedule(room, "topic", "");
+  room.posts.push({ name:"我",text:"topic" }, { name:"Codex", provider:"codex", text:"proposal" });
+  assert.match(promptFor(room,room.members[1],jobs[1]), /proposal/);
+  const votes = new Set();
+  jobs = advance(room,jobs,"【同意】",votes);
+  jobs = advance(room,jobs,"反对",votes);
+  assert.equal(votes.size,0);
+  jobs = advance(room,jobs,"【同意】",votes);
+  jobs = advance(room,jobs,"【同意】",votes);
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].summary,true);
+  assert.deepEqual(advance(room,jobs,"summary",votes),[]);
+  const long = Array(30).fill({provider:"codex", name:"a", text:"x".repeat(8000)});
+  const clipped = context([...room.posts,...long]);
+  assert.match(clipped,/topic/);
+  assert.ok(clipped.length < 33000);
+});
+
+test("host nominations only reorder the current round", () => {
+  const room = createRoom([]);
+  room.mode = "host";
+  room.members.push({ ...room.members[1], name:"Test", id:"2" });
+  const queue = schedule(room,"topic","");
+  const next = advance(room,queue,"@Test",new Set());
+  assert.deepEqual(next.slice(0,3).map(j => j.id), ["2","1","0"]);
+  assert.equal(next.length, queue.length - 1);
+});
+
 const initial = { threadId: "thread", turns: [], pending: [] };
 
 test("MCP requests without itemId stay scoped, deduplicated and resolvable", () => {

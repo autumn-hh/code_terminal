@@ -31,6 +31,17 @@ import json, sys
 from pathlib import Path
 name, *args = sys.argv[1:]
 text = sys.stdin.read()
+if text == "discussion":
+    if name == "claude":
+        assert "--restricted" in args and "--strict-mcp-config" in args
+        assert args[args.index("--tools") + 1] == "Read,Glob,Grep"
+        assert "--no-session-persistence" in args
+        print(json.dumps(dict(type="result", subtype="success", result="review")))
+    elif name == "gemini":
+        assert args[args.index("--approval-mode") + 1] == "plan"
+        print(json.dumps(dict(type="message", role="assistant", content="review", delta=True)))
+        print(json.dumps(dict(type="result", status="success")))
+    sys.exit(0)
 assert text in ("first", "second")
 state = Path(name + ".session")
 if name == "gemini":
@@ -230,6 +241,22 @@ wire_api = "responses"
                 assert turn["items"][-1]["text"] == message
             chat("close", **opts)
             print(provider, "fixture: two turns ok")
+        for name in ("claude", "gemini", "codex"):
+            data = chat("open", provider=name, discussion=True, sandbox="read-only")
+            opts = dict(provider=name, sessionId=data["sessionId"])
+            assert data["sandbox"]["type"] == "readOnly"
+            if name == "codex":
+                assert data["approvalPolicy"] == "never"
+            chat("send", **opts, text="discussion", approvalMode="yolo")
+            for _ in range(150):
+                events = chat("poll", **opts, after=0)["events"]
+                done = [e for e in events if e["method"] == "turn/completed"]
+                if done:
+                    break
+                time.sleep(.08)
+            assert done and done[-1]["params"]["turn"]["status"] == "completed", done
+            chat("close", **opts)
+            print(name, "read-only discussion ok")
         data = chat("open", sandbox="read-only")
         sid = data["sessionId"]
         tid = data["thread"]["id"]

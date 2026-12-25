@@ -761,6 +761,7 @@ textarea {
   white-space: nowrap;
 }
 
+.workbench-tools { overflow-x: auto; scrollbar-width: thin; }
 .workbench-tools > button:hover { color: var(--terminal-fg); }
 .workbench-tools > button[aria-pressed=true] { color: var(--terminal-accent); border-color: currentColor; }
 .workbench-tools > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }

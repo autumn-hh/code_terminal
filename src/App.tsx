@@ -70,6 +70,7 @@ import type {
 } from "./types";
 import type { CSSProperties } from "react";
 
+const ChatRoom = lazy(() => import("./ChatRoom"));
 const CodexChat = lazy(() => import("./CodexChat").then(module => ({ default: module.CodexChat })));
 const emptyState: WorkbenchState = {
   projects: [],
@@ -208,7 +209,9 @@ export function App() {
     sessionLink && sessionLink !== "invalid" ? sessionLink.projectId : getWindowProjectId());
   const [state, setState] = useState<WorkbenchState>(emptyState);
   const [isStateLoaded, setIsStateLoaded] = useState(false);
-  const [terminalMode, setTerminalMode] = useState(false);
+  const [view, setView] = useState<"terminal" | "chat" | "room">("chat");
+  const terminalMode = view === "terminal";
+  const setTerminalMode = (terminal: boolean) => setView(terminal ? "terminal" : "chat");
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [terminalProject, setTerminalProject] = useState<WorkbenchState["projects"][number] | null>(null);
   const [splitChat, setSplitChat] = useState(() => {
@@ -313,8 +316,8 @@ export function App() {
     [state.projects, windowProjectId],
   );
   const currentProject = windowProject || activeProject;
-  const showChat = !!currentProject && !terminalMode;
-  const terminalBinding = showChat ? terminalProject : currentProject;
+  const showChat = !!currentProject && view === "chat";
+  const terminalBinding = terminalMode ? currentProject : terminalProject;
   const currentId = currentProject?.id ?? "";
   const activePane = selectedPanes[currentId] ?? 0;
   const activeKey = paneKey(currentId, activePane);
@@ -326,11 +329,11 @@ export function App() {
     if (!chatStatus.busy) setError((error) => error === chatBlocked ? null : error);
   }, [chatStatus.busy, currentProject?.id]);
   useEffect(() => {
-    if (isStateLoaded && !showChat) {
+    if (isStateLoaded && terminalMode) {
       setTerminalMounted(true);
       setTerminalProject(currentProject);
     }
-  }, [isStateLoaded, showChat, currentProject]);
+  }, [isStateLoaded, terminalMode, currentProject]);
   const windowChromeTitle = appWindowTitle;
   const windowChromeSubtitle = appWindowSubtitle;
   const windowChromeTooltip = currentProject?.name
@@ -1681,7 +1684,7 @@ export function App() {
                           <div key={(session.provider ?? "codex") + session.id} className="project-session-row">
                             <button
                               className={`project-session-item ${
-                                (showChat ? chatStatus.threadId : selectedCodexSessionId) === session.id &&
+                                view !== "room" && (showChat ? chatStatus.threadId : selectedCodexSessionId) === session.id &&
                                 (showChat ? chatStatus.provider : "codex") === (session.provider ?? "codex") ? "active" : ""
                               }`}
                               type="button"
@@ -1798,7 +1801,7 @@ export function App() {
                 </div>
               </div>
             )}
-            {!showChat && <>
+            {terminalMode && <>
             <div className="settings-row">
               <span className="settings-row-label">终端布局</span>
               <div className="settings-segments" role="group" aria-label="终端显示方式">
@@ -2034,13 +2037,26 @@ export function App() {
             <button aria-pressed={showChat} onClick={()=>{setTerminalMode(false);setBackgroundMenuOpen(false);}}>
               对话{projectStatus.pending ? ' · 待确认' : projectStatus.busy ? ' · 处理中' : ''}
             </button>
-            <button aria-pressed={!showChat} onClick={()=>setTerminalMode(true)}>终端</button>
+            <button aria-pressed={view === "room"} onClick={() => { setView("room"); setBackgroundMenuOpen(false); }}>聊天室</button>
+            <button aria-pressed={terminalMode} onClick={()=>setTerminalMode(true)}>终端</button>
             {showChat && <span title={target?.title || currentProject.path}>{target?.title || currentProject.name}</span>}
             {showChat && <button className="chat-split-toggle" type="button" aria-label="双窗口对话"
               title={splitChat ? "只显示当前窗口" : "并排显示两个对话"} aria-pressed={splitChat}
               onClick={() => changeChatLayout(!splitChat)}><Columns2 size={17} /></button>}
             <div className="terminal-mobile-action"><button title="设置" aria-label="设置" onClick={()=>setSettingsOpen(v=>!v)}><Settings size={17}/></button></div>
           </nav>
+          {view === "room" && <Suspense fallback={<p role="status">正在加载聊天室…</p>}>
+            <ChatRoom key={currentId} projectId={currentId}
+              seeds={(splitChat ? panes : [activePane]).map((pane) => chatStates[paneKey(currentId, pane)] ?? {})}
+              canHandoff={!chatStatus.busy && !chatStatus.hasDraft}
+              onHandoff={(member, draft) => {
+                setChatTargets((prev) => ({ ...prev, [activeKey]: {
+                  projectId: currentId, provider: member.provider as ChatTarget["provider"],
+                  serial: (prev[activeKey]?.serial ?? 0) + 1, initialDraft: draft, initialModel: member.model,
+                } }));
+                setView("chat");
+              }} />
+          </Suspense>}
           <Suspense fallback={showChat ? <p role="status">正在加载对话…</p> : null}>
             <div className={"chat-workspace" + (splitChat ? " is-split" : "")} hidden={!showChat}>
               {state.projects.flatMap((project) => panes.map((pane) => {
@@ -2092,8 +2108,8 @@ export function App() {
             </div>
           </Suspense>
         </>}
-        {isStateLoaded && (terminalMounted || !showChat) && (
-          <div className="terminal-workspace" hidden={showChat}>
+        {isStateLoaded && (terminalMounted || terminalMode) && (
+          <div className="terminal-workspace" hidden={!terminalMode}>
           <TerminalPane
             headerActions={!isTauriRuntime() && webSessionLeaseSupported ? (
               <button ref={backgroundTriggerRef} type="button"

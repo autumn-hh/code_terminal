@@ -98,7 +98,7 @@ export function ChatPicker({
         {!disabled && <ChevronDown size={13} className="chat-caret" />}
       </button>
       {open && (
-        <FloatingPortal root={refs.domReference.current?.closest<HTMLElement>(".codex-chat")}>
+        <FloatingPortal root={refs.domReference.current?.closest<HTMLElement>(".codex-chat, .discussion-room")}>
           <FloatingFocusManager context={context} modal={false} initialFocus={searchable ? search : 0}>
             <div
               ref={refs.setFloating}

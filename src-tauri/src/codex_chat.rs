@@ -385,6 +385,13 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
     };
     let mode = request["sandbox"].as_str().unwrap_or("workspace-write");
     let mut params = permission_params(mode)?;
+    if request["discussion"] == true {
+        if resume.is_some() || mode != "read-only" {
+            return Err("讨论只能新建只读会话".into());
+        }
+        params["ephemeral"] = json!(true);
+        params["approvalPolicy"] = json!("never");
+    }
     params["cwd"] = json!(cwd);
     params["model"] = json!(model(request)?);
     let session_id = Uuid::new_v4().to_string();
