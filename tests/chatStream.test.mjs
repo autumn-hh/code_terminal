@@ -2,7 +2,40 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeTurn, receive } from "../.test-dist/chatStream.js";
 
-import { focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles } from "../.test-dist/chatPanes.js";
+import { availablePane, bindSlot, bindingKey, protectedChat, restoreBoard, focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles } from "../.test-dist/chatPanes.js";
+
+test("cross-project bindings survive zoom, hide, resize and storage round trips", () => {
+  const old = readTiles(null, true, 1);
+  const initial = restoreBoard(null, ["a", "b"], old);
+  const board = bindSlot(initial, 1, { projectId: "b", pane: 0 });
+  assert.deepEqual(board.slots.slice(0, 2).map(bindingKey), ["a", "b"]);
+  assert.equal(initial.slots[1].projectId, "a");
+  assert.equal(availablePane(board, 1, "a", 0), 1);
+  const focused = bindSlot(board, 1, board.slots[0]);
+  assert.equal(focused.tiles.focus, 0);
+  assert.deepEqual(focused.slots, board.slots);
+  const hidden = hideTile({ ...board.tiles, zoom: 1 }, 1);
+  assert.equal(hidden.focus, 0);
+  const restored = restoreBoard(JSON.parse(JSON.stringify({ ...board, tiles: hidden })), ["b", "a"], old);
+  assert.deepEqual(restored.slots, board.slots);
+  assert.deepEqual(resizeTiles(restored.tiles, "2").open, [0, 1]);
+  const removed = restoreBoard(restored, ["a"], old);
+  assert.equal(new Set(removed.slots.map(bindingKey)).size, 6);
+  assert.ok(removed.slots.every(b => b.projectId === "a"));
+});
+
+test("new conversations skip other visible panes, running turns, approvals and drafts", () => {
+  const board = restoreBoard(null, ["a"], readTiles(null, true));
+  const states = { a: {busy:true}, "a.pane3": {pending:true}, "a.pane4": {hasDraft:true} };
+  assert.ok(Object.values(states).every(protectedChat));
+  assert.equal(availablePane(board, 0, "a", 0, states), 4);
+  const next = bindSlot(board, 0, {projectId:"a", pane:4});
+  assert.deepEqual(next.slots.map(bindingKey), ["a.pane5","a.pane2","a.pane3","a.pane4","a","a.pane6"]);
+  assert.deepEqual(bindSlot(next, 0, board.slots[0]), board);
+  states["a.pane5"] = states["a.pane6"] = { busy:true };
+  assert.equal(availablePane(board, 0, "a", 0, states), undefined);
+  assert.equal(availablePane(board, 0, "b", 0, states), 0);
+});
 
 test("six chat slots retain old keys and can focus hidden history during zoom", () => {
   assert.deepEqual(panes.map(p => paneKey("p", p)), ["p","p.pane2","p.pane3","p.pane4","p.pane5","p.pane6"]);

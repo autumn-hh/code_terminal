@@ -47,10 +47,19 @@ struct Stream {
     approvals: HashMap<Value, Value>,
     mcp_errors: HashMap<String, String>,
     active_turn: Option<String>,
+    last_finished: Option<Instant>,
     disconnected: bool,
 }
 
 impl Stream {
+    // A background tab can stop polling for longer than IDLE during a turn.
+    fn expired(&self, accessed: Instant) -> bool {
+        self.disconnected
+            || (self.active_turn.is_none()
+                && self.approvals.is_empty()
+                && self.last_finished.map_or(accessed, |at| at.max(accessed)).elapsed() >= IDLE)
+    }
+
     fn push(&mut self, message: Value, size: usize) {
         let params = &message["params"];
         match message["method"].as_str().unwrap_or_default() {
@@ -58,9 +67,12 @@ impl Stream {
             "turn/completed" => {
                 self.active_turn = None;
                 self.approvals.clear();
+                self.last_finished = Some(Instant::now());
             }
             "serverRequest/resolved" => {
-                self.approvals.remove(&params["requestId"]);
+                if self.approvals.remove(&params["requestId"]).is_some() {
+                    self.last_finished = Some(Instant::now());
+                }
             }
             _ => {}
         }
@@ -463,9 +475,8 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
         thread::spawn(move || loop {
             thread::sleep(Duration::from_secs(30));
             let Some(chat) = weak.upgrade() else { break };
-            if chat.last_access.lock().unwrap().elapsed() > IDLE
-                || chat.stream.lock().unwrap().disconnected
-            {
+            let accessed = *chat.last_access.lock().unwrap();
+            if chat.stream.lock().unwrap().expired(accessed) {
                 sessions().lock().unwrap().live.remove(&key);
                 break;
             }
@@ -650,6 +661,28 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_expiry_waits_for_background_turns_and_approvals() {
+        let old = Instant::now() - IDLE;
+        let mut stream = Stream::default();
+        assert!(stream.expired(old));
+        stream.push(json!({"method":"turn/started","params":{"turn":{"id":"t"}}}), 1);
+        assert!(!stream.expired(old));
+        stream.disconnected = true;
+        assert!(stream.expired(Instant::now()));
+        stream.disconnected = false;
+        stream.push(json!({"method":"turn/completed"}), 1);
+        assert!(!stream.expired(old));
+        stream.last_finished = Some(old);
+        assert!(stream.expired(old));
+        assert!(!stream.expired(Instant::now()));
+        stream.approvals.insert(json!(1), json!({}));
+        assert!(!stream.expired(old));
+        stream.push(json!({"method":"serverRequest/resolved","params":{"requestId":1}}), 1);
+        assert!(stream.approvals.is_empty());
+        assert!(!stream.expired(old));
+    }
 
     #[test]
     fn bounds_replay_and_reports_gaps() {

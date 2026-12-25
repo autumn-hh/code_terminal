@@ -42,6 +42,52 @@ export function hideTile(tiles: Tiles, pane: Pane): Tiles {
 
 type Status = { provider?: string; threadId?: string; busy: boolean; pending: boolean; hasDraft?: boolean; occupied?: boolean };
 
+// A slot is a screen position. A binding owns a stable project-local connection.
+export type Binding = { projectId: string; pane: Pane };
+export type Board = { tiles: Tiles; slots: Binding[] };
+export const bindingKey = (b: Binding) => paneKey(b.projectId, b.pane);
+export const protectedChat = (s?: Status) => !!(s?.busy || s?.pending || s?.hasDraft);
+
+export function restoreBoard(raw: Partial<Board> | null, ids: string[], fallback: Tiles): Board {
+  const tiles = readTiles(raw?.tiles ?? fallback, false);
+  const used = new Set<string>();
+  const slots = panes.map(i => {
+    const b = raw?.slots?.[i];
+    if (!b || !ids.includes(b.projectId) || !panes.includes(b.pane) || used.has(bindingKey(b))) return;
+    used.add(bindingKey(b));
+    return b;
+  });
+  const projectId = slots[tiles.focus]?.projectId ?? ids[0] ?? '';
+  return { tiles, slots: slots.map((b, index) => {
+    if (b) return b;
+    const i = panes[index];
+    const pane = [i, ...panes].find(p => !used.has(paneKey(projectId, p)))!;
+    used.add(paneKey(projectId, pane));
+    return { projectId, pane };
+  }) };
+}
+
+export function bindSlot(board: Board, slot: Pane, binding: Binding): Board {
+  const slots = [...board.slots];
+  const existing = panes.find(i => bindingKey(slots[i]) === bindingKey(binding));
+  if (existing !== undefined && board.tiles.open.includes(existing)) {
+    return { slots, tiles: focusTile(board.tiles, existing) };
+  }
+  if (existing !== undefined) slots[existing] = slots[slot];
+  slots[slot] = binding;
+  return { slots, tiles: focusTile(board.tiles, slot) };
+}
+
+export function availablePane(board: Board, slot: Pane, projectId: string, preferred: Pane,
+  states?: Record<string, Status>) {
+  const available = [preferred, ...panes].filter(p => !board.tiles.open.some(i =>
+    i !== slot && bindingKey(board.slots[i]) === paneKey(projectId, p)));
+  if (!states) return available[0];
+  const status = (p: Pane) => states[paneKey(projectId, p)];
+  const safe = available.filter(p => !protectedChat(status(p)));
+  return safe.find(p => !status(p)?.occupied && !status(p)?.threadId) ?? safe[0];
+}
+
 export function projectChats(states: Record<string, Status>, projectId: string) {
   const status = (pane: Pane) => states[paneKey(projectId, pane)];
   return {

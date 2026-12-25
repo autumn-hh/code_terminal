@@ -100,6 +100,7 @@ export interface ChatTarget {
   initialModel?: string;
 }
 export interface ChatStatus {
+  turnActive?: boolean;
   occupied?: boolean;
   model?: string;
   hasDraft?: boolean;
@@ -250,11 +251,11 @@ export function CodexChat({
   const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
   const hasDraft = !!draft || !!paths.length;
   const live = useRef(false);
-  live.current = !!active || busy;
+  live.current = !!active || busy || !!prompt;
   useEffect(() => {
     current.current.onStatus({
       provider, model, hasDraft, occupied: !!threadId || !!session,
-      busy: !!active || busy,
+      busy: !!active || busy, turnActive: !!active,
       threadId: hasHistory ? threadId : undefined,
       pending: !!prompt,
     });
@@ -547,7 +548,7 @@ export function CodexChat({
       setDraft("");
       setPaths([]);
       bottom();
-      if (input.current?.closest(".is-selected")) input.current.focus();
+      if (input.current?.closest(".is-selected") && !input.current.closest("[hidden]")) input.current.focus();
     });
   }
   function attach(files: File[]) {

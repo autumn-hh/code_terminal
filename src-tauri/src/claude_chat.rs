@@ -1,5 +1,5 @@
 //! Translate Local CLI print sessions into the workbench's turn stream.
-use super::{claude_cli, Response, Stream, IDLE, MAX_BYTES, MAX_SESSIONS};
+use super::{claude_cli, Response, Stream, MAX_BYTES, MAX_SESSIONS};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -62,7 +62,7 @@ fn registry() -> &'static Mutex<HashMap<String, Chat>> {
             registry()
                 .lock()
                 .unwrap()
-                .retain(|_, chat| chat.accessed.elapsed() < IDLE);
+                .retain(|_, chat| !chat.stream.expired(chat.accessed));
         });
         Mutex::default()
     })

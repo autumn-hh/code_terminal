@@ -878,6 +878,7 @@ textarea {
 }
 .chat-workspace.is-split .chat-pane.is-selected:not([hidden]) { border-color: color-mix(in srgb, var(--terminal-accent) 60%, var(--ui-line)); }
 .chat-pane-tools { display: flex; align-items: center; padding-right: 4px; border-bottom: 1px solid var(--ui-line); }
+.chat-pane-tools .chat-layout-select { min-width: 0; width: 30%; margin-left: 4px; }
 .is-selected .chat-pane-tools { background: var(--ui-selected); }
 .chat-pane-heading {
   display: flex;
