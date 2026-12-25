@@ -29,6 +29,7 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { availablePane, bindingKey, bindSlot, protectedChat, restoreBoard, type Board, focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles, type Layout, type Pane, type Tiles } from "./chatPanes";
 import type { ChatStatus, ChatTarget } from "./CodexChat";
+import { ChatPicker } from "./ChatPicker";
 import { CodexSessionCache, codexSessionProjectKey } from "./codexSessionCache";
 import { CopySessionLink, readSessionLink, SessionLinkPreview } from "./SessionLink";
 import {
@@ -2177,10 +2178,10 @@ export function App() {
                     className={"chat-pane" + (selected ? " is-selected" : "")}
                     onPointerDownCapture={activate} onFocusCapture={activate}>
                     {splitChat && slot !== undefined && <div className="chat-pane-tools">
-                    <select className="chat-layout-select" aria-label={label + "项目"} title={project.path}
-                      value={project.id} onChange={e => switchProject(e.target.value, slot)}>
-                      {state.projects.map(p => <option key={p.id} value={p.id} title={p.path}>{p.name}</option>)}
-                    </select>
+                    {visible && <ChatPicker kind="project" label={label + " · 切换项目"}
+                      icon={<Folder size={14} />} caption={project.name} hint={project.path} value={project.id}
+                      searchable choices={state.projects.map(p => ({ value: p.id, label: p.name, detail: p.path }))}
+                      onChange={id => { if (id !== project.id) switchProject(id, slot); }} />}
                     <button type="button" className="chat-pane-heading" aria-pressed={selected}
                       onClick={activate} title={title}>
                       <i aria-hidden="true" className={"chat-brand chat-brand-" + (status?.provider ?? "codex")} />

@@ -47,6 +47,8 @@ export function ChatPicker({
 }: Props) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const project = kind === "project";
+  const searchLabel = project ? "搜索项目名或路径" : "搜索模型";
   const titleId = useId();
   const search = useRef<HTMLInputElement>(null);
   const { refs, floatingStyles, context } = useFloating({
@@ -56,7 +58,7 @@ export function ChatPicker({
       setQuery("");
       if (next) onOpen?.();
     },
-    placement: kind === "permission" ? "top-end" : "top-start",
+    placement: project ? "bottom-start" : kind === "permission" ? "top-end" : "top-start",
     strategy: "fixed",
     whileElementsMounted: autoUpdate,
     middleware: [
@@ -76,7 +78,9 @@ export function ChatPicker({
     useDismiss(context),
     useRole(context),
   ]);
-  const results = choices.filter((item) => item.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const keyword = query.trim().toLowerCase();
+  const results = choices.filter(item => item.label.toLowerCase().includes(keyword) ||
+    (project && item.detail?.toLowerCase().includes(keyword)));
   function choose(option: Choice) {
     if (option.disabled || loading) return;
     onChange(option.value);
@@ -98,11 +102,11 @@ export function ChatPicker({
         {!disabled && <ChevronDown size={13} className="chat-caret" />}
       </button>
       {open && (
-        <FloatingPortal root={refs.domReference.current?.closest<HTMLElement>(".codex-chat, .discussion-room")}>
+        <FloatingPortal root={refs.domReference.current?.closest<HTMLElement>(project ? ".shell" : ".codex-chat, .discussion-room")}>
           <FloatingFocusManager context={context} modal={false} initialFocus={searchable ? search : 0}>
             <div
               ref={refs.setFloating}
-              className="chat-picker-panel"
+              className={project ? "chat-picker-panel chat-project-panel" : "chat-picker-panel"}
               style={floatingStyles}
               aria-labelledby={titleId}
               {...getFloatingProps({
@@ -137,8 +141,8 @@ export function ChatPicker({
                   <Search size={15} />
                   <input
                     ref={search}
-                    aria-label="搜索模型"
-                    placeholder="搜索模型"
+                    aria-label={searchLabel}
+                    placeholder={searchLabel}
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
@@ -146,11 +150,12 @@ export function ChatPicker({
               )}
               <div className="chat-picker-list">
                 {loading || !results.length ? (
-                  <div role="status">{loading ? "正在加载模型…" : "没有匹配的模型"}</div>
+                  <div role="status">{project ? "没有匹配的项目" : loading ? "正在加载模型…" : "没有匹配的模型"}</div>
                 ) : (
                   results.map((item) => (
                     <button
                       key={item.value}
+                      title={project ? item.detail : undefined}
                       type="button"
                       disabled={item.disabled}
                       aria-pressed={item.value === value}
