@@ -7,5 +7,5 @@
     "skipLibCheck": true,
     "outDir": ".test-dist"
   },
-  "include": ["src/terminalSocketInput.ts", "src/terminalInputQueue.ts", "src/terminalProgramScroll.ts", "src/terminalSelectionRows.ts", "src/terminalImeAnchor.ts", "src/terminalOutputBatch.ts", "src/terminalCursorController.ts", "src/terminalCursorOutputFilter.ts", "src/terminalTabFocus.ts", "src/terminalThemes.ts", "src/codexSessionCache.ts", "src/chatStream.ts", "src/chatPanes.ts", "src/roomLogic.ts", "src/types.ts"]
+  "include": ["src/terminalSocketInput.ts", "src/terminalInputQueue.ts", "src/terminalProgramScroll.ts", "src/terminalSelectionRows.ts", "src/terminalImeAnchor.ts", "src/terminalOutputBatch.ts", "src/terminalCursorController.ts", "src/terminalCursorOutputFilter.ts", "src/terminalTabFocus.ts", "src/terminalThemes.ts", "src/codexSessionCache.ts", "src/chatStream.ts", "src/chatPanes.ts", "src/roomLogic.ts", "src/roomTransport.ts", "src/types.ts"]
 }

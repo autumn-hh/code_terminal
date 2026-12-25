@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessagesSquare, Plus, Users } from "lucide-react";
 import { RoomMembers } from "./RoomMembers";
 import { MessageBody } from "./ChatMessages";
-import { advance, brands, context, createRoom, modes, promptFor, schedule, type Job, type Member, type Room } from "./roomLogic";
-import { speak } from "./roomTransport";
+import { advance, brands, context, createRoom, modes, schedule, type Job, type Member, type Room } from "./roomLogic";
+import { RoomSessions } from "./roomTransport";
+import { invoke } from "./tauriRuntime";
 import "./codexChat.css";
 import "./chatRoom.css";
 
@@ -32,6 +33,8 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     return saved.length ? saved : [createRoom(seeds)];
   });
   const room = rooms[0];
+  const sessions = useMemo(() => new RoomSessions(projectId, invoke), [projectId, room.id, room.members, room.mode]);
+  useEffect(() => () => sessions.clear(), [sessions]);
   const [membersOpen, setMembersOpen] = useState(true);
   const [queue, setQueue] = useState<Job[]>([]);
   const [paused, setPaused] = useState(false);
@@ -62,7 +65,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     const { signal } = controller;
     const timer = window.setTimeout(async () => {
       try {
-        const output = await speak(projectId, speaker, promptFor(room, speaker, job), signal,
+        const output = await sessions.speak(room, speaker, job, signal,
           text => { if (!signal.aborted) setPartial(text); });
         if (signal.aborted) return;
         if (!output.trim()) throw new Error("未收到文字回复，请检查模型配置。");
@@ -78,7 +81,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
       }
     }, 100);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [projectId, room, queue, paused, job, speaker]);
+  }, [sessions, room, queue, paused, job, speaker]);
 
   function start(next: Job[]) {
     votes.current.clear();
@@ -126,7 +129,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
         }}>
           {!room.posts.length && <div className="room-intro"><MessagesSquare size={30}/><h2>让不同模型一起讨论</h2>
-            <p>选择成员和分工，输入一个问题。每位成员都能看到最近的发言。</p>
+            <p>选择成员和分工，输入一个问题。每位成员独立续聊，Claude 每次根据公开记录发言。</p>
             <p>发言会发送到所选模型并消耗额度。切换项目或离开聊天室会停止发言。</p></div>}
           {room.posts.map((p,i) => <article key={room.id + i} className={p.provider ? "room-answer" : "room-user"}>
             {p.provider ? <><strong><i className={"chat-brand chat-brand-" + p.provider}/>{p.name}<small>{p.summary ? "讨论总结" : p.role}</small></strong><MessageBody text={p.text}/></> : p.text}
@@ -140,7 +143,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             {locked ? <>
               <button onClick={() => { setPartial(""); setError(""); setPaused(!paused); }}>{paused ? "继续" : "暂停"}</button>
               <button onClick={() => start(queue.slice(1))}>跳过当前</button>
-              <button onClick={() => start([])}>停止讨论</button>
+              <button onClick={() => { sessions.clear(); start([]); }}>停止讨论</button>
             </> : <>
               <select aria-label="讨论模式" value={room.mode} onChange={e => update({ mode: e.target.value as Room["mode"] })}>
                 {Object.entries(modes).map(([id,label]) => <option key={id} value={id}>{label}</option>)}

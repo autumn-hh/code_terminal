@@ -31,7 +31,7 @@ import json, sys
 from pathlib import Path
 name, *args = sys.argv[1:]
 text = sys.stdin.read()
-if text == "discussion":
+if text in ("discussion", "follow-up"):
     if name == "claude":
         assert "--restricted" in args and "--strict-mcp-config" in args
         assert args[args.index("--tools") + 1] == "Read,Glob,Grep"
@@ -39,6 +39,12 @@ if text == "discussion":
         print(json.dumps(dict(type="result", subtype="success", result="review")))
     elif name == "gemini":
         assert args[args.index("--approval-mode") + 1] == "plan"
+        state = Path("gemini.discussion.session")
+        if text == "discussion":
+            state.write_text(args[args.index("--session-id") + 1])
+        else:
+            assert args[args.index("--resume") + 1] == state.read_text()
+        print(json.dumps(dict(type="init", session_id=state.read_text())))
         print(json.dumps(dict(type="message", role="assistant", content="review", delta=True)))
         print(json.dumps(dict(type="result", status="success")))
     sys.exit(0)
@@ -241,20 +247,27 @@ wire_api = "responses"
                 assert turn["items"][-1]["text"] == message
             chat("close", **opts)
             print(provider, "fixture: two turns ok")
-        for name in ("claude", "gemini", "codex"):
+        for name in ("claude", "gemini", "codex", "dsh"):
             data = chat("open", provider=name, discussion=True, sandbox="read-only")
             opts = dict(provider=name, sessionId=data["sessionId"])
             assert data["sandbox"]["type"] == "readOnly"
             if name == "codex":
                 assert data["approvalPolicy"] == "never"
-            chat("send", **opts, text="discussion", approvalMode="yolo")
-            for _ in range(150):
-                events = chat("poll", **opts, after=0)["events"]
-                done = [e for e in events if e["method"] == "turn/completed"]
-                if done:
-                    break
-                time.sleep(.08)
-            assert done and done[-1]["params"]["turn"]["status"] == "completed", done
+            cursor = data.get("cursor", 0)
+            messages = {
+                "claude": ("discussion",),  # --no-session-persistence
+                "dsh": ("first", "second"),
+            }.get(name, ("discussion", "follow-up"))
+            for message in messages:
+                sent = chat("send", **opts, text=message, approvalMode="yolo")["turn"]
+                for _ in range(150):
+                    batch = chat("poll", **opts, after=cursor)
+                    cursor = batch["cursor"]
+                    done = [e["params"]["turn"] for e in batch["events"] if e["method"] == "turn/completed"]
+                    if done:
+                        break
+                    time.sleep(.08)
+                assert done and done[-1]["id"] == sent["id"] and done[-1]["status"] == "completed", done
             chat("close", **opts)
             print(name, "read-only discussion ok")
         data = chat("open", sandbox="read-only")

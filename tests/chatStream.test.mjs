@@ -21,6 +21,81 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
 });
 
 import { advance, context, createRoom, promptFor, schedule } from "../.test-dist/roomLogic.js";
+import { RoomSessions } from "../.test-dist/roomTransport.js";
+
+function discussionFixture(provider = "codex") {
+  const room = createRoom([{ provider }, { provider }]);
+  room.posts.push({ name: "我", text: "original topic" });
+  room.members[0].rolePrompt = "design advice";
+  const calls = [];
+  let fault, turn;
+  const pool = new RoomSessions("project", async (_, { request: r }) => {
+    calls.push(r);
+    if (r.action === "open") {
+      assert.equal(r.sandbox, "read-only");
+      assert.equal(r.discussion, true);
+      const id = String(calls.length);
+      return { sessionId: id, thread: { id }, sandbox: { type: "readOnly" } };
+    }
+    if (r.action === "send") {
+      if (fault) { const err = fault; fault = undefined; throw err; }
+      turn = { id: String(calls.length), status: "inProgress", items: [] };
+      return { turn };
+    }
+    if (r.action === "poll") {
+      const items = [{ type: "agentMessage", text: "answer-" + r.sessionId }];
+      const params = { threadId: r.sessionId, turn: { ...turn, status: "completed", items } };
+      return { cursor: r.after + 1, events: [{ method: "turn/completed", params }] };
+    }
+  });
+  async function run(index, signal = new AbortController().signal) {
+    const member = room.members[index];
+    const text = await pool.speak(room, member, { id: member.id, round: 1 }, signal, () => {});
+    room.posts.push({ name: member.name, provider, text });
+  }
+  return { room, pool, run, requests: action => calls.filter(c => c.action === action), fail: e => { fault = e; } };
+}
+
+test("same-provider speakers reuse separate sessions and only receive unseen posts", async () => {
+  const { room, pool, run, requests } = discussionFixture();
+  await run(0); await run(1);
+  room.posts.push({ name: "我", text: "new requirement" });
+  await run(0);
+  const [first, other, next] = requests("send");
+  assert.notEqual(first.sessionId, other.sessionId);
+  assert.equal(first.sessionId, next.sessionId);
+  assert.match(next.text, new RegExp("answer-" + other.sessionId));
+  assert.match(next.text, /new requirement/);
+  assert.doesNotMatch(next.text, /original topic|design advice|answer-1/);
+  assert.deepEqual(requests("poll").map(r => r.after), [0, 0, 1]);
+  pool.clear(); pool.clear();
+  assert.equal(requests("close").length, 2);
+});
+
+test("expired session restores context once, ambiguous failures never auto-resend", async () => {
+  const { run, requests, fail } = discussionFixture("gemini");
+  await run(0);
+  fail("会话已关闭或不属于该项目");
+  await run(0);
+  assert.match(requests("send")[2].text, /original topic/);
+  assert.match(requests("send")[2].text, /design advice/);
+  fail(new Error("offline"));
+  await assert.rejects(run(0), /offline/);
+  assert.equal(requests("send").length, 4);
+  assert.equal(requests("close").length, 1);
+});
+
+test("aborted open releases the session and Claude uses fresh read-only history", async () => {
+  const { run, requests } = discussionFixture("claude");
+  const controller = new AbortController();
+  const pending = run(0, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, { name: "AbortError" });
+  await run(0); await run(0);
+  assert.equal(requests("close").length, 3);
+  assert.equal(requests("send").length, 2);
+  assert.match(requests("send")[1].text, /original topic/);
+});
 
 test("discussion only seeds public model choices and gives duplicate providers distinct names", () => {
   const room = createRoom([{ provider: "codex", model: "local", threadId: "private" }, {provider:"codex"}]);
