@@ -28,3 +28,13 @@
 }
 .room-templates :is(input, button):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
 .room-main .room-templates :is(section, form) button:last-child { border-color: var(--terminal-accent); }
+.room-main .team-presets button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  width: 100%;
+  padding: 9px 12px;
+  text-align: left;
+}
+.team-presets strong { font-size: 13px; }
+.team-presets span { color: var(--terminal-accent); }
+.room-bar .team-presets small { grid-column: 1 / -1; margin: 0; font-size: 12px; }

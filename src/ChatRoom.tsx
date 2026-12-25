@@ -4,7 +4,7 @@ import { RoomMembers } from "./RoomMembers";
 import { RoomMemory } from "./RoomMemory";
 import { RoomTemplates } from "./RoomTemplates";
 import { MessageBody } from "./ChatMessages";
-import { advance, brands, context, createRoom, DiscussionBudget, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
+import { advance, brands, context, createRoom, DiscussionBudget, hostOf, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
 import { RoomSessions } from "./roomTransport";
 import { invoke } from "./tauriRuntime";
 import "./codexChat.css";
@@ -40,7 +40,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     try { return localStorage.getItem(memoryKey) === "on"; } catch { return false; }
   });
   const [memoryNotice, setMemoryNotice] = useState("");
-  const sessions = useMemo(() => new RoomSessions(projectId, invoke), [projectId, room.id, room.members, room.mode]);
+  const sessions = useMemo(() => new RoomSessions(projectId, invoke), [projectId, room.id, room.members, room.mode, room.hostId]);
   useEffect(() => () => sessions.clear(), [sessions]);
   const [membersOpen, setMembersOpen] = useState(true);
   const [queue, setQueue] = useState<Job[]>([]);
@@ -64,6 +64,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const rounds = smart ? smartRounds(room) : Math.max(1, Math.min(5, room.rounds));
   const stage = job?.phase ? "第 " + job.round + " 轮 · " + (parallel ? "独立分析" : job.phase === "review" ? "交叉评审" : "主持决策") : undefined;
   const speaker = room.members.find(m => m.id === job?.id);
+  const host = hostOf(room);
   const executor = room.members.find(m => m.id === recipient) ?? room.members[0];
   const update = (patch: Partial<Room>) => setRooms(prev => [{ ...prev[0], ...patch }, ...prev.slice(1)]);
   useEffect(() => {
@@ -189,18 +190,22 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const locked = !!job;
   function summary() {
     try {
-      schedule(room, "", room.members[0].id);
+      schedule(room, "", host.id);
       if (parallel) {
         const posts = sessions.publishDrafts(queue.filter(j => j.phase === "independent"));
         update({ posts: [...room.posts, ...posts] });
       }
-      start([{ id: room.members[0].id, round: 1, summary: true }], !locked);
+      start([{ id: host.id, round: 1, summary: true }], !locked);
     } catch (err) { setError(String(err)); }
   }
   return <div className="discussion-room">
     <div className={"room-grid" + (membersOpen ? "" : " collapsed")}>
       <RoomMembers projectId={projectId} onDetected={setInstalled} members={room.members} disabled={locked}
-        onChange={members => { update({ members }); if (!members.some(m => m.id === recipient)) setRecipient(""); }} />
+        hostId={host.id} onHost={hostId => update({ hostId })}
+        onChange={members => {
+          update({ members, hostId: hostOf({ members, hostId: host.id }).id });
+          if (!members.some(m => m.id === recipient)) setRecipient("");
+        }} />
       <section className="room-main" aria-label="项目聊天室">
         <header className="room-bar">
           <button aria-expanded={membersOpen} onClick={() => setMembersOpen(!membersOpen)}><Users size={15}/>成员</button>
@@ -209,7 +214,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             {rooms.map((r,i) => <option key={r.id} value={r.id}>{r.posts[0]?.text.slice(0,42) || "新讨论 " + (rooms.length-i)}</option>)}
           </select>
           <button disabled={locked || !!draft} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
-          <RoomTemplates projectId={projectId} room={room} disabled={locked || !!draft} onCreate={select} />
+          <RoomTemplates installed={installed} projectId={projectId} room={room} disabled={locked || !!draft} onCreate={select} />
           <RoomMemory key={room.id} room={room} sessions={sessions} enabled={memoryEnabled} disabled={locked} onChange={changeMemory} />
           <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : "只读讨论 · 本地保存"}</small>
         </header>

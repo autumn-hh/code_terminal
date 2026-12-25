@@ -1,7 +1,36 @@
-import { brands, createRoom, invalidName, modes, type Room } from "./roomLogic.js";
+import { brands, createRoom, hostOf, invalidName, modes, type Room } from "./roomLogic.js";
+import { builtin } from "./roomRoles.js";
 
-type Settings = Pick<Room, "members" | "mode" | "rounds" | "consensus" | "summarize" | "maxSpeeches" | "maxMinutes">;
+type Settings = Pick<Room, "hostId" | "members" | "mode" | "rounds" | "consensus" | "summarize" | "maxSpeeches" | "maxMinutes">;
 export type TeamTemplate = Settings & { name: string };
+
+export const presets = [
+  { name: "全栈开发团队", mode: "team", roles: ["架构师", "前端工程师", "后端工程师", "测试工程师"] },
+  { name: "代码评审团队", mode: "review", roles: ["架构师", "代码评审员", "安全专家"] },
+  { name: "产品设计团队", mode: "team", roles: ["产品经理", "UI/UX 设计师", "前端工程师"] },
+  { name: "技术攻坚团队", mode: "smart", roles: ["架构师", "性能专家", "反方辩手"] },
+  { name: "自由讨论团队", mode: "free", roles: ["技术顾问", "讨论者", "反方辩手"] },
+] as const;
+
+export function roomFromPreset(preset: typeof presets[number], room: Room, installed?: string[]): Room {
+  const connections = room.members.filter(m => !installed || installed.includes(m.provider))
+    .map(({ provider, model }) => ({ provider, model }));
+  if (!connections.length) {
+    const fallback = installed?.find(id => Object.prototype.hasOwnProperty.call(brands, id));
+    if (fallback) connections.push({ provider: fallback, model: "" });
+  }
+  if (!connections.length) throw new Error("主机未检测到可用连接，请检查 CLI。");
+  const names = new Set<string>();
+  const members = preset.roles.map((role, i) => {
+    const connection = connections[i % connections.length];
+    const base = brands[connection.provider];
+    let name = base;
+    for (let n = 2; names.has(name); n++) name = base + n;
+    names.add(name);
+    return { id: String(i), ...connection, name, ...builtin(role) };
+  });
+  return { ...createRoom([]), members, mode: preset.mode, hostId: members[0].id };
+}
 
 export function makeTemplate(name: string, settings: Settings): TeamTemplate {
   const { mode, rounds, summarize, consensus, maxMinutes, maxSpeeches } = settings;
@@ -24,7 +53,8 @@ export function makeTemplate(name: string, settings: Settings): TeamTemplate {
     return { id: String(i), name, provider, model, role, rolePrompt };
   });
   if (members.some(m => invalidName(m, members))) throw new Error("请检查成员名称，确保名称有效且不重复。");
-  return { name: name.trim(), members, mode, rounds, summarize, consensus, maxMinutes, maxSpeeches };
+  const hostId = String(settings.members.indexOf(hostOf(settings)));
+  return { name: name.trim(), members, hostId, mode, rounds, summarize, consensus, maxMinutes, maxSpeeches };
 }
 
 export function parseTemplates(raw: string): TeamTemplate[] {

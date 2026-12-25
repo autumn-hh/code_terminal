@@ -1,0 +1,73 @@
+.room-member .role-trigger {
+  width: 100%;
+  border-color: var(--terminal-border);
+  background: var(--terminal-bg);
+}
+.role-trigger span {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  text-align: left;
+}
+.role-library {
+  width: min(440px, 94vw);
+  max-height: 80dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  box-sizing: border-box;
+  background: var(--terminal-panel);
+  color: var(--terminal-fg);
+  border: 1px solid var(--terminal-border);
+  border-radius: 16px;
+  padding: 16px;
+  font-size: 14px;
+}
+.role-library::backdrop { background: rgb(0 0 0 / 40%); }
+.role-library .role-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.role-library strong { display: block; min-width: 0; }
+.role-library p { color: var(--terminal-muted); font-size: 13px; line-height: 1.6; margin: 8px 0; }
+.role-library [role=alert] { color: color-mix(in srgb, #dc3545 70%, var(--terminal-fg)); }
+.role-library .role-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.room-member .role-library button { min-height: 34px; height: auto; padding: 6px 9px; flex: none; }
+.room-member .role-library button.role-choice {
+  flex: 1;
+  justify-content: space-between;
+  border-color: var(--terminal-border);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.role-library .role-choice svg { flex: none; }
+.role-library button:is(.role-primary, [aria-pressed=true]) {
+  color: var(--terminal-accent);
+  border-color: var(--terminal-accent);
+  background: color-mix(in srgb, var(--terminal-accent) 9%, transparent);
+}
+.room-member .role-library :is(input, textarea) {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 6px 0 12px;
+  border: 1px solid var(--terminal-border);
+  border-radius: 8px;
+  background: var(--terminal-bg);
+  color: inherit;
+  padding: 6px;
+  font: inherit;
+  resize: vertical;
+}
+@media (pointer: coarse) {
+  .room-member .role-library button { min-height: 44px; }
+  .room-member .role-library :is(input, textarea) { font-size: 16px; }
+}

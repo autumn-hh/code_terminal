@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { ArrowUp, Box, ChevronRight, Plus, X } from "lucide-react";
 import { ChatPicker } from "./ChatPicker";
+import { RoomRole } from "./RoomRole";
+import { builtin, parseRoles, type Role } from "./roomRoles";
 import { brands, invalidName, rolePromptFor, type Member } from "./roomLogic";
 import { invoke } from "./tauriRuntime";
 import "./roomMembers.css";
@@ -8,6 +10,8 @@ import "./roomMembers.css";
 type Props = {
   projectId: string;
   members: Member[];
+  hostId: string;
+  onHost: (id: string) => void;
   disabled: boolean;
   onDetected: (providers: string[]) => void;
   onChange: (members: Member[]) => void;
@@ -22,7 +26,17 @@ function brand(provider: string) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + provider} />;
 }
 
-export function RoomMembers({ projectId, members, disabled, onChange, onDetected }: Props) {
+export function RoomMembers({ projectId, members, hostId, onHost, disabled, onChange, onDetected }: Props) {
+  const roleKey = "code-terminal.room-roles.v1." + projectId;
+  const [custom, setCustom] = useState<Role[] | null>(() => {
+    try { return parseRoles(localStorage.getItem(roleKey) ?? "[]"); }
+    catch { return null; }
+  });
+  function saveRoles(roles: Role[]) {
+    if (!custom) throw new Error("角色库读取失败，无法更新。请检查本地存储。");
+    localStorage.setItem(roleKey, JSON.stringify(roles));
+    setCustom(roles);
+  }
   const base = "code-terminal.chat." + projectId;
   const [installed, setInstalled] = useState<string[]>();
   const [codex, setCodex] = useState<Catalog>(() => {
@@ -62,11 +76,11 @@ export function RoomMembers({ projectId, members, disabled, onChange, onDetected
   function add() {
     const provider = available.find(id => !members.some(m => m.provider === id)) || available[0];
     if (!provider || disabled || members.length >= 5) return;
-    onChange([...members, { id: Date.now().toString(36), provider, name: freeName(provider), role: "讨论者", model: "" }]);
+    onChange([...members, { id: Date.now().toString(36), provider, name: freeName(provider), ...builtin("讨论者"), model: "" }]);
   }
   return <aside className="room-members" aria-label="讨论成员">
     <strong>讨论成员 · {members.length}</strong>
-    <small>首位成员负责主持和总结</small>
+    {custom === null && <small role="alert">本地角色库读取失败，内置角色仍可用。</small>}
     {members.map((m, index) => {
       function update(patch: Partial<Member>) {
         if (!disabled) onChange(members.map(item => item === m ? { ...item, ...patch } : item));
@@ -80,7 +94,7 @@ export function RoomMembers({ projectId, members, disabled, onChange, onDetected
       const prompt = rolePromptFor(m);
       return <div className="room-member" key={m.id} role="group" aria-label={"成员 " + (index + 1)}>
         <div className="room-member-line">
-          {index > 0 && <button type="button" disabled={disabled} title="向前移动，首位负责主持" aria-label={"上移 " + m.name}
+          {index > 0 && <button type="button" disabled={disabled} title="调整发言顺序" aria-label={"上移 " + m.name}
             onClick={() => {
               const next = members.slice();
               [next[index-1], next[index]] = [m, next[index-1]];
@@ -88,8 +102,10 @@ export function RoomMembers({ projectId, members, disabled, onChange, onDetected
             }}><ArrowUp size={14}/></button>}
           <input aria-label="成员名" placeholder="成员名" maxLength={24} disabled={disabled} value={m.name}
             aria-invalid={invalid} onChange={e => update({ name: e.target.value })} />
-          <input aria-label="角色" placeholder="角色" maxLength={80} disabled={disabled} value={m.role}
-            title={m.role} onChange={e => update({ role: e.target.value })} />
+          <label className="room-host" title="负责主持、智能决策和总结">
+            <input type="radio" name="room-host" aria-label={"由 " + m.name + " 主持"}
+              disabled={disabled} checked={hostId === m.id} onChange={() => onHost(m.id)} />主持
+          </label>
           <button type="button" aria-label={"移除 " + m.name} disabled={disabled || members.length <= 2}
             onClick={() => onChange(members.filter(item => item !== m))}><X size={15} /></button>
         </div>
@@ -105,6 +121,7 @@ export function RoomMembers({ projectId, members, disabled, onChange, onDetected
             choices={[...new Set(["", ...options, m.model])].map(value => ({ value, label: label(value) }))}
             onChange={model => update({ model })} />
         </div>
+        <RoomRole member={m} disabled={disabled} custom={custom ?? []} onCustom={saveRoles} onChange={update} />
         <details className="room-role-prompt">
           <summary>
             <ChevronRight size={14} aria-hidden="true" />角色提示词

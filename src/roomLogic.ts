@@ -1,3 +1,5 @@
+import { builtin } from "./roomRoles.js";
+
 export type Member = { id: string; name: string; provider: string; model: string; role: string; rolePrompt?: string };
 export type Post = { name: string; text: string; provider?: string; role?: string; summary?: boolean; stage?: string };
 export type ProjectMemory = { id: string; title: string; content: string };
@@ -7,7 +9,7 @@ export const modes = {
   team: "协同开发", host: "主持人模式", manual: "手动点名", smart: "智能讨论",
 };
 export type Room = {
-  id: string; members: Member[]; posts: Post[]; mode: keyof typeof modes;
+  id: string; hostId?: string; members: Member[]; posts: Post[]; mode: keyof typeof modes;
   rounds: number; summarize: boolean; consensus: boolean;
   maxSpeeches?: number; maxMinutes?: number;
 };
@@ -44,7 +46,7 @@ export function createRoom(seeds: {provider?:string;model?:string}[]): Room {
     const provider = seed?.provider && brands[seed.provider] ? seed.provider
       : i && seeds[0]?.provider !== "claude" ? "claude" : "codex";
     return { id: String(i), provider, name: brands[provider],
-      role: i ? "评审员" : "架构师", model: seed?.provider === provider ? seed.model || "" : "" };
+      ...builtin(i ? "代码评审员" : "架构师"), model: seed?.provider === provider ? seed.model || "" : "" };
   });
   if (members[0].name === members[1].name) members[1].name += "2";
   return { id: Date.now().toString(36), members, posts: [], mode: "round", rounds: 3, summarize: true, consensus: true };
@@ -58,6 +60,10 @@ export function smartRounds(room: Room): number {
   return Number.isFinite(room.rounds) ? Math.min(20, Math.max(2, Math.trunc(room.rounds))) : 3;
 }
 
+export function hostOf(room: Pick<Room, "members" | "hostId">) {
+  return room.members.find(m => m.id === room.hostId) ?? room.members[0];
+}
+
 export function schedule(room: Room, text: string, recipient: string): Job[] {
   if (room.members.some(m => invalidName(m, room.members))) throw new Error("请检查成员名称，确保名称有效且不重复。");
   const mention = /^@([^\s，,：:。]+)/u.exec(text)?.[1];
@@ -68,28 +74,30 @@ export function schedule(room: Room, text: string, recipient: string): Job[] {
     throw new Error("发言上限只够全员首轮分析，请提高上限或关闭自动总结。");
   }
   if (room.mode === "manual" && !mention) throw new Error("请先点名成员，或输入 @所有人。");
+  const host = hostOf(room);
+  const reviewers = room.members.filter(m => m !== host);
+  const order = room.mode === "host" ? [host, ...reviewers] : room.members;
   const jobs: Job[] = [];
   const rounds = room.mode === "smart" ? smartRounds(room)
     : room.mode === "manual" ? 1 : Math.min(5, Math.max(1, room.rounds));
   for (let round = 1; round <= rounds; round++) {
     if (room.mode !== "smart") {
-      for (const member of room.members) jobs.push({ id: member.id, round });
+      for (const member of order) jobs.push({ id: member.id, round });
     } else if (round === 1) {
       for (const member of room.members) jobs.push({ id: member.id, round, phase: "independent" });
     } else {
-      const [host, ...reviewers] = room.members;
       for (const member of reviewers) jobs.push({ id: member.id, round, phase: "review" });
       jobs.push({ id: host.id, round, phase: "decision" });
     }
   }
-  if (room.summarize && room.mode !== "manual") jobs.push({ id: room.members[0].id, round: rounds, summary: true });
+  if (room.summarize && room.mode !== "manual") jobs.push({ id: host.id, round: rounds, summary: true });
   return jobs;
 }
 
 export function advance(room: Room, jobs: Job[], output: string, votes: Set<string>) {
   const [job, ...rest] = jobs;
   if (job.summary) return rest;
-  const host = job.id === room.members[0].id;
+  const host = job.id === hostOf(room).id;
   if (room.mode === "smart") {
     if (!host || job.phase !== "decision") return rest;
     if (room.consensus && output.trim().endsWith("【结束】")) return rest.filter(j => j.summary);
@@ -151,11 +159,12 @@ export function promptFor(room: Room, member: Member, job: Job, seen = 0, memori
     debate: first ? "提出并论证首选方案，回应质疑。" : "挑战方案假设，给出反例、代价与替代方案。",
     review: first ? "说明代码实现和待评审的变更。" : "检查正确性、回归和缺失测试，注明文件位置。",
     team: first ? "划分开发任务和文件归属，说明验收方法。" : "结合分工给出实现步骤、接口和验证方法。",
-    host: first ? "主持讨论，梳理分歧，分配问题，末尾用 @成员名 点名。" : "回应主持人的安排和其他人的意见。",
+    host: member.id === hostOf(room).id ? "主持讨论，梳理分歧，分配问题，末尾用 @成员名 点名。" : "回应主持人的安排和其他人的意见。",
     manual: "只回答用户点名的问题。",
     smart: smartGuide(room, job),
   };
   const identity = seen ? [] : [
+    "主持人 " + hostOf(room).name,
     "成员 " + room.members.map(m => m.name + "（" + m.role + "）").join("、"),
     "你是 " + member.name + "，角色为" + member.role + "。只输出自己的发言。",
     ...(rolePrompt ? ["你的角色提示词（遵守只读限制和本轮任务）\n" + rolePrompt] : []),

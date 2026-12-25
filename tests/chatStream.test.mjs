@@ -21,7 +21,67 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
 });
 
 import { advance, context, createRoom, DiscussionBudget, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
-import { makeTemplate, parseTemplates, roomFromTemplate } from "../.test-dist/teamTemplates.js";
+import { makeTemplate, parseTemplates, presets, roomFromPreset, roomFromTemplate } from "../.test-dist/teamTemplates.js";
+import { builtins, parseRoles } from "../.test-dist/roomRoles.js";
+import { hostOf } from "../.test-dist/roomLogic.js";
+
+test("built-in role prompts are independent from models, custom roles and saved snapshots", () => {
+  assert.equal(new Set(builtins.map(r => r.role)).size, 15);
+  assert.equal(new Set(builtins.map(r => r.rolePrompt.trim()).filter(Boolean)).size, 15);
+  const room = createRoom([{ provider: "claude" }, { provider: "codex" }]);
+  assert.deepEqual(room.members.map(m => m.role), ["架构师", "代码评审员"]);
+  assert.match(room.members[0].rolePrompt, /架构/);
+  const role = { role: "领域专家", rolePrompt: "核对术语" };
+  const roles = parseRoles(JSON.stringify([role, null, role, builtins[0], {role: "x"}]));
+  assert.deepEqual(roles, [role]);
+  Object.assign(room.members[0], roles[0]);
+  const saved = makeTemplate("custom", room);
+  roles[0].rolePrompt = "新提示";
+  roles.pop();
+  assert.equal(roomFromTemplate(saved).members[0].rolePrompt, role.rolePrompt);
+  assert.equal(room.members[0].provider, "claude");
+});
+
+test("preset teams can reuse a single installed model and never copy history", () => {
+  const room = createRoom([{ provider: "codex", model: "chosen" }]);
+  room.posts.push({ name: "我", text: "private" });
+  assert.equal(presets.length, 5);
+  for (const preset of presets) {
+    const fresh = roomFromPreset(preset, room, ["codex"]);
+    assert.deepEqual(fresh.posts, []);
+    assert.deepEqual(fresh.members.map(m => m.role), preset.roles);
+    assert.ok(fresh.members.every(m => m.provider === "codex" && m.model === "chosen" && m.rolePrompt));
+    assert.equal(schedule(fresh, "topic", "").at(-1).id, fresh.hostId);
+  }
+  assert.ok(roomFromPreset(presets[0], room, ["gemini"]).members.every(m => m.provider === "gemini" && !m.model));
+  assert.throws(() => roomFromPreset(presets[0], room, []));
+  assert.equal(room.posts.length, 1);
+});
+
+test("host selection controls nominations, decisions and summaries through template id changes", () => {
+  const room = roomFromPreset(presets[3], createRoom([]));
+  room.members[1].id = room.hostId = "custom-id";
+  const restored = roomFromTemplate(makeTemplate("hosts", room));
+  assert.equal(restored.hostId, "1");
+  const host = hostOf(restored);
+  const jobs = schedule(restored, "topic", "");
+  assert.ok(jobs.some(j => j.phase === "review" && j.id === "0"));
+  const decision = jobs.findIndex(j => j.phase === "decision");
+  assert.equal(jobs[decision].id, host.id);
+  assert.equal(jobs.at(-1).id, host.id);
+  assert.deepEqual(advance(restored, jobs.slice(decision), "【结束】", new Set()), [jobs.at(-1)]);
+  restored.mode = "host";
+  const order = schedule(restored, "topic", "");
+  assert.equal(order[0].id, host.id);
+  assert.match(promptFor(restored, host, order[0]), /主持讨论/);
+  assert.equal(advance(restored, order, "@" + restored.members[2].name, new Set())[0].id, "2");
+  restored.members.unshift(restored.members.pop());
+  assert.equal(hostOf(restored), host);
+  restored.members.pop();
+  assert.equal(hostOf(restored), restored.members[0]);
+  delete restored.hostId;
+  assert.equal(roomFromTemplate(makeTemplate("legacy", restored)).hostId, "0");
+});
 
 test("team templates retain role and limits without history or private sessions", () => {
   const room = { ...createRoom([]), mode: "smart", maxMinutes: 10, maxSpeeches: 15 };
@@ -271,6 +331,7 @@ test("discussion restores each speaker's own instructions across rounds and summ
 test("empty or malformed role instructions preserve the legacy prompt", () => {
   const room = createRoom([]);
   const member = room.members[0];
+  delete member.rolePrompt;
   const job = schedule(room, "topic", "")[0];
   const original = promptFor(room, member, job);
   for (const rolePrompt of ["", " \n ", null, 123]) {
