@@ -11,7 +11,7 @@
   text-align: left;
 }
 .role-library {
-  width: min(440px, 94vw);
+  width: min(680px, 94vw);
   max-height: 80dvh;
   overflow: auto;
   overflow-wrap: anywhere;
@@ -37,12 +37,15 @@
 .role-library [role=alert] { color: color-mix(in srgb, #dc3545 70%, var(--terminal-fg)); }
 .role-library .role-options {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
   gap: 6px;
   margin-top: 8px;
 }
 .room-member .role-library button { min-height: 34px; height: auto; padding: 6px 9px; flex: none; }
 .room-member .role-library button.role-choice {
+  min-width: 0;
+  white-space: normal;
+  align-items: flex-start;
   flex: 1;
   justify-content: space-between;
   border-color: var(--terminal-border);
@@ -50,6 +53,7 @@
   overflow-wrap: anywhere;
 }
 .role-library .role-choice svg { flex: none; }
+.role-library .role-choice small { display: block; margin-top: 4px; color: var(--terminal-muted); line-height: 1.5; }
 .role-library button:is(.role-primary, [aria-pressed=true]) {
   color: var(--terminal-accent);
   border-color: var(--terminal-accent);

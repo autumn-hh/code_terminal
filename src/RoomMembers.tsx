@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowUp, Box, ChevronRight, Plus, X } from "lucide-react";
 import { ChatPicker } from "./ChatPicker";
 import { RoomRole } from "./RoomRole";
-import { builtin, parseRoles, type Role } from "./roomRoles";
+import { builtin, builtins, parseRoles, type Role } from "./roomRoles";
 import { brands, invalidName, rolePromptFor, type Member } from "./roomLogic";
 import { invoke } from "./tauriRuntime";
 import "./roomMembers.css";
@@ -92,6 +92,7 @@ export function RoomMembers({ projectId, members, hostId, onHost, disabled, onCh
         ? (value ? "" : "默认 · ") + labels[value] : value || "默认模型";
       const invalid = invalidName(m, members);
       const prompt = rolePromptFor(m);
+      const preset = builtins.find(item => item.role === m.role) ?? custom?.find(item => item.role === m.role);
       return <div className="room-member" key={m.id} role="group" aria-label={"成员 " + (index + 1)}>
         <div className="room-member-line">
           {index > 0 && <button type="button" disabled={disabled} title="调整发言顺序" aria-label={"上移 " + m.name}
@@ -125,10 +126,10 @@ export function RoomMembers({ projectId, members, hostId, onHost, disabled, onCh
         <details className="room-role-prompt">
           <summary>
             <ChevronRight size={14} aria-hidden="true" />角色提示词
-            <span>{prompt.trim() ? "已设置" : "可选"}</span>
+            <span>{!prompt.trim() ? "可选" : preset?.rolePrompt === prompt ? "预设" : "自定义"}</span>
           </summary>
           <textarea aria-label={(m.name || "成员 " + (index + 1)) + " 的角色提示词"}
-            rows={4} disabled={disabled} value={prompt}
+            rows={8} disabled={disabled} value={prompt}
             placeholder="例如，重点检查边界条件，给出可复现的测试步骤。"
             onChange={e => update({ rolePrompt: e.target.value })} />
         </details>

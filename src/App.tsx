@@ -2110,7 +2110,7 @@ export function App() {
                 const label = "窗口 " + (pane + 1);
                 const historyTitle = status?.threadId && codexSessionsByProject[codexSessionProjectKey(project)]
                   ?.find((row) => row.id === status.threadId && (row.provider ?? "codex") === status.provider)?.title;
-                const title = [status?.role, chat?.title || historyTitle || (status?.occupied ? project.name : "新对话")].filter(Boolean).join(" · ");
+                const title = chat?.title || historyTitle || (status?.occupied ? project.name : "新对话");
                 const activate = () => selectPane(project.id, pane);
                 return (
                   <section key={key} hidden={!visible} aria-label={label} data-leading={pane === displayed[0]}

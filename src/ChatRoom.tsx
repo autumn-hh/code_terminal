@@ -7,6 +7,7 @@ import { RoomTemplates } from "./RoomTemplates";
 import { MessageBody } from "./ChatMessages";
 import { advance, brands, context, createRoom, DiscussionBudget, hostOf, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
 import { RoomSessions } from "./roomTransport";
+import { upgradedPrompt } from "./roomRoles";
 import { invoke } from "./tauriRuntime";
 import "./codexChat.css";
 import "./chatRoom.css";
@@ -35,6 +36,9 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     const saved = readRooms(key);
     // Resolve pre-tile history before a member can be renamed.
     for (const savedRoom of saved) {
+      for (const member of savedRoom.members) {
+        member.rolePrompt = upgradedPrompt(member.role, member.rolePrompt);
+      }
       for (const post of savedRoom.posts) {
         if (post.provider && !post.memberId) {
           post.memberId = savedRoom.members.find(m => m.provider === post.provider && m.name === post.name)?.id;

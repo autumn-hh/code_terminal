@@ -62,7 +62,7 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
 
 import { advance, context, createRoom, DiscussionBudget, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
 import { makeTemplate, parseTemplates, presets, roomFromPreset, roomFromTemplate } from "../.test-dist/teamTemplates.js";
-import { builtins, parseRoles } from "../.test-dist/roomRoles.js";
+import { builtins, parseRoles, roleSummary, upgradedPrompt } from "../.test-dist/roomRoles.js";
 import { hostOf } from "../.test-dist/roomLogic.js";
 
 test("built-in role prompts are independent from models, custom roles and saved snapshots", () => {
@@ -366,6 +366,27 @@ test("discussion restores each speaker's own instructions across rounds and summ
     assert.match(prompt, /只读讨论/);
     if (job.summary) assert.match(prompt, /总结讨论/);
   }
+});
+
+test("only unchanged legacy room presets upgrade, including saved templates", () => {
+  for (const item of builtins) {
+    const summary = roleSummary(item);
+    assert.ok(summary && summary.length < item.rolePrompt.length);
+    for (const label of ["分析方法", "交付内容", "验收标准", "只读"]) assert.ok(item.rolePrompt.includes(label));
+    assert.equal(upgradedPrompt(item.role, summary), item.rolePrompt);
+    for (const value of [undefined, "", summary + " ", "我的要求"]) {
+      assert.equal(upgradedPrompt(item.role, value), value);
+    }
+    assert.equal(upgradedPrompt("自定义", summary), summary);
+  }
+  const saved = makeTemplate("legacy", createRoom([]));
+  saved.members[0].rolePrompt = "梳理目标与约束，比较架构方案的复杂度和演进成本，明确模块边界、依赖关系与关键取舍。";
+  const room = roomFromTemplate(parseTemplates(JSON.stringify([saved]))[0]);
+  const member = room.members[0];
+  assert.equal(member.rolePrompt, builtins.find(r => r.role === "架构师").rolePrompt);
+  const job = schedule(room, "topic", "")[0];
+  assert.ok(promptFor(room, member, job).includes(member.rolePrompt));
+  assert.ok(!promptFor(room, member, job, 1).includes(member.rolePrompt));
 });
 
 test("empty or malformed role instructions preserve the legacy prompt", () => {

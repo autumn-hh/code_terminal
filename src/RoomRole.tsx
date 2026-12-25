@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Check, ChevronDown, Pencil, Plus, Trash2, X } from "lucide-react";
 import { rolePromptFor, type Member } from "./roomLogic";
-import { builtins, type Role } from "./roomRoles";
+import { builtins, roleSummary, type Role } from "./roomRoles";
 import "./roomRole.css";
 
 type Props = {
@@ -53,12 +53,13 @@ export function RoomRole({ member, disabled, custom, onCustom, onChange }: Props
   }
   function choice(item: Role) {
     const selected = item === current;
+    const summary = roleSummary(item);
     return <button type="button" className="role-choice" key={item.role} aria-pressed={selected}
-      disabled={disabled} title={item.rolePrompt} onClick={() => {
+      disabled={disabled} title={summary} onClick={() => {
         if (modified && item.rolePrompt !== prompt) show({ kind: "apply", item });
         else apply(item);
       }}>
-      <span>{item.role}</span>{selected && <Check size={15} aria-hidden="true" />}
+      <span>{item.role}<small>{summary}</small></span>{selected && <Check size={15} aria-hidden="true" />}
     </button>;
   }
 

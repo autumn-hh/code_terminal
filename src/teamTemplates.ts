@@ -1,5 +1,5 @@
 import { brands, createRoom, hostOf, invalidName, modes, type Room } from "./roomLogic.js";
-import { builtin } from "./roomRoles.js";
+import { builtin, upgradedPrompt } from "./roomRoles.js";
 
 type Settings = Pick<Room, "hostId" | "members" | "mode" | "rounds" | "consensus" | "summarize" | "maxSpeeches" | "maxMinutes">;
 export type TeamTemplate = Settings & { name: string };
@@ -65,6 +65,9 @@ export function parseTemplates(raw: string): TeamTemplate[] {
   for (const row of rows) {
     try {
       const template = makeTemplate(row.name, row);
+      for (const member of template.members) {
+        member.rolePrompt = upgradedPrompt(member.role, member.rolePrompt);
+      }
       if (!result.some(t => t.name === template.name)) result.push(template);
     } catch { /* One damaged entry should not hide other teams. */ }
   }
