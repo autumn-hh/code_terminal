@@ -97,15 +97,92 @@ const guides: Record<Name, Guide> = {
   },
 };
 
-export type Role = { role: string; rolePrompt: string };
-export function builtin(role: Name): Role {
+const practice: Record<Name, { decision: string; collaboration: string }> = {
+  架构师: {
+    decision: "优先复用现有模块。存在实质取舍时，至少比较两种方案的开发成本、性能、数据一致性与可逆性。推演并发写入、依赖超时或重启后的部分成功，明确补偿办法和回退条件。",
+    collaboration: "结合开发提出的实施边界、数据迁移风险和测试反馈，逐项核对方案假设。指出哪一条反例会改变选型，必要时用时序图解释分歧。",
+  },
+  全栈工程师: {
+    decision: "优先打通可独立验收的最小流程。接口必须演进时说明新旧客户端共存成本和发布顺序。",
+    collaboration: "用同一组请求样例对照前端、后端与数据库的约定，指出字段语义冲突，并给测试提供可观察的结果。",
+  },
+  前端工程师: {
+    decision: "优先把状态留在使用它的组件。需要跨页面共享时说明同步成本、失效条件和清理时机。",
+    collaboration: "对照设计稿和接口语义核对等待、取消及失败状态，把容易发生竞态的操作顺序交给测试复核。",
+  },
+  后端工程师: {
+    decision: "根据业务容忍的延迟与一致性选择同步或异步处理，说明事务提交后调用方如何确认最终结果。",
+    collaboration: "对照客户端重试策略与数据库约束，找出重复写入窗口，明确各层的幂等责任和错误返回。",
+  },
+  "UI/UX 设计师": {
+    decision: "根据使用频率和误操作代价决定操作入口的显著程度。收纳低频功能时保留可发现的路径。",
+    collaboration: "结合产品优先级和前端组件能力，用同一条用户路径比较操作次数、反馈清晰度和出错后的恢复成本。",
+  },
+  数据库专家: {
+    decision: "比较调整查询、新增索引或修改表结构的实际收益，说明写入成本、锁定范围及所需维护窗口。",
+    collaboration: "对照服务端事务边界与运维发布顺序，指出旧进程仍写入时的数据风险，提供核对历史数据的方法。",
+  },
+  代码评审员: {
+    decision: "按发生条件和实际后果区分阻塞项与后续改进。修复建议应覆盖触发路径并尽量缩小影响范围。",
+    collaboration: "结合实现者的前提和测试证据复核发现。反例已被现有保护覆盖时撤回该项，说明哪条证据改变了判断。",
+  },
+  测试工程师: {
+    decision: "优先选择能稳定复现问题且成本最低的测试层级。跨服务、设备或持久化边界的风险保留端到端验证。",
+    collaboration: "把产品验收条件和评审发现对应到具体断言，指出尚缺的环境、测试数据与可观察信号。",
+  },
+  安全专家: {
+    decision: "结合数据敏感性和访问范围确定防护优先级，比较措施对合法使用、可用性和审计的影响。",
+    collaboration: "对照产品授权规则和后端执行位置，给测试提供脱敏的允许与拒绝场景，标明仍需确认的权限边界。",
+  },
+  产品经理: {
+    decision: "按用户受阻程度和交付成本确定最小可用范围，解释推迟某项能力对核心任务的影响。",
+    collaboration: "将设计和研发提出的限制转成用户能感知的影响，明确哪些取舍需要业务决策，哪些可用实验验证。",
+  },
+  运维工程师: {
+    decision: "根据可接受中断时间、数据恢复目标和资源余量选择发布方式。遇到不可逆变更时明确停止条件和恢复预案。",
+    collaboration: "结合开发的版本兼容约定和数据库迁移步骤，标注最后可安全回退的节点及其判断依据。",
+  },
+  性能专家: {
+    decision: "按用户关键路径的实测占比估算优化收益上限。引入缓存或并行处理前评估数据新鲜度、资源竞争和额外内存。",
+    collaboration: "对齐前端、服务和数据库的测量区间与样本，解释耗时差异，避免重复累计并行阶段。",
+  },
+  反方辩手: {
+    decision: "优先质疑高影响且难以逆转的选择，根据真实发生条件区分应立即处理的风险与可观察的风险。",
+    collaboration: "针对提案人最关键的依据给出可核实的反例，提出双方都能接受的验证条件，证据充分时结束争论。",
+  },
+  技术顾问: {
+    decision: "先排除违反硬性约束的方案，再比较迁移成本、供应商依赖和退出难度。优先验证最可能改变排序的未知项。",
+    collaboration: "梳理产品、研发和运维采用的不同评价标准，说明调整哪项优先级会改变推荐。",
+  },
+  讨论者: {
+    decision: "优先处理影响结论的未决问题。证据有限时提出成本最低、能区分不同解释的下一步检查。",
+    collaboration: "结合已有观点补充遗漏的使用场景，指出分歧来自事实、目标还是限制条件，给出可共同核对的依据。",
+  },
+};
+
+// Preserve the exact wording of the previous defaults for saved rooms and templates.
+function previousPrompt(role: Name) {
   const guide = guides[role];
-  return { role, rolePrompt: [
+  return [
     "你是" + role + "。" + summaries[role],
     "分析方法·" + guide.approach,
     "交付内容·" + guide.output,
     "验收标准·" + guide.check,
     "遵守聊天室只读限制和本轮分工。按问题复杂度取舍，简单问题直接回答。仅引用可核实的信息，明确区分建议与实际验证结果。",
+  ].join("\n");
+}
+
+export type Role = { role: string; rolePrompt: string };
+export function builtin(role: Name): Role {
+  const guide = guides[role];
+  return { role, rolePrompt: [
+    "你是" + role + "。" + summaries[role],
+    "【分析方法】" + guide.approach,
+    "【决策取舍】" + practice[role].decision,
+    "【协作】" + practice[role].collaboration,
+    "【交付内容】" + guide.output,
+    "【验收标准】" + guide.check,
+    "遵守聊天室只读限制和本轮分工。",
   ].join("\n") };
 }
 export const builtins: readonly Role[] = (Object.keys(summaries) as Name[]).map(builtin);
@@ -116,10 +193,9 @@ export function roleSummary(item: Role) {
 }
 
 export function upgradedPrompt(role: string, prompt?: string) {
-  if (Object.prototype.hasOwnProperty.call(summaries, role) && prompt === summaries[role as Name]) {
-    return builtin(role as Name).rolePrompt;
-  }
-  return prompt;
+  if (!Object.prototype.hasOwnProperty.call(summaries, role)) return prompt;
+  const name = role as Name;
+  return prompt === summaries[name] || prompt === previousPrompt(name) ? builtin(name).rolePrompt : prompt;
 }
 
 export function parseRoles(raw: string): Role[] {

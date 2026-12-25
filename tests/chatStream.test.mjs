@@ -299,6 +299,40 @@ test("a stalled MCP lookup times out once and cannot change the discussion when 
   pool.clear();
 });
 
+test("session rules and roles are sent once, while topic references follow user updates", async () => {
+  const { room, pool, run, requests, fail } = discussionFixture();
+  const refs = [{ title: "source", content: "fact" }];
+  await run(0, undefined, refs);
+  await run(0, undefined, refs);
+  room.posts.push({ name: "我", text: "revised request" });
+  await run(0, undefined, refs);
+  fail("会话已关闭或不属于该项目");
+  await run(0, undefined, refs);
+  const [initial, next, revised, , restored] = requests("send").map(r => r.text);
+  for (const text of [initial, restored]) {
+    assert.match(text, /【讨论规范】.*【成员分工】.*design advice.*source.*【本轮任务】/s);
+    assert.equal(text.split("original topic").length, 2);
+  }
+  for (const text of [next, revised]) {
+    assert.doesNotMatch(text, /讨论规范|成员分工|design advice/);
+    assert.match(text, /只读讨论.*本轮任务/s);
+  }
+  assert.doesNotMatch(next, /source|original topic/);
+  assert.match(revised, /更新要求.*source.*revised request/s);
+  pool.clear();
+});
+
+test("summary and disabled consensus omit scheduling markers", () => {
+  const room = createRoom([]);
+  const member = room.members[0];
+  const job = { id: member.id, round: 2 };
+  assert.match(promptFor(room, member, job), /【同意】/);
+  assert.doesNotMatch(promptFor({ ...room, consensus: false }, member, job), /【同意】/);
+  const summary = promptFor(room, member, { ...job, summary: true }, 1);
+  assert.match(summary, /总结讨论.*验收/);
+  assert.doesNotMatch(summary, /【同意】|【结束】|【角色要求】/);
+});
+
 test("same-provider speakers reuse separate sessions and only receive unseen posts", async () => {
   const { room, pool, run, requests } = discussionFixture();
   await run(0); await run(1);
@@ -372,7 +406,7 @@ test("only unchanged legacy room presets upgrade, including saved templates", ()
   for (const item of builtins) {
     const summary = roleSummary(item);
     assert.ok(summary && summary.length < item.rolePrompt.length);
-    for (const label of ["分析方法", "交付内容", "验收标准", "只读"]) assert.ok(item.rolePrompt.includes(label));
+    for (const label of ["分析方法", "【决策取舍】", "【协作】", "交付内容", "验收标准", "只读"]) assert.ok(item.rolePrompt.includes(label));
     assert.equal(upgradedPrompt(item.role, summary), item.rolePrompt);
     for (const value of [undefined, "", summary + " ", "我的要求"]) {
       assert.equal(upgradedPrompt(item.role, value), value);
@@ -387,6 +421,19 @@ test("only unchanged legacy room presets upgrade, including saved templates", ()
   const job = schedule(room, "topic", "")[0];
   assert.ok(promptFor(room, member, job).includes(member.rolePrompt));
   assert.ok(!promptFor(room, member, job, 1).includes(member.rolePrompt));
+});
+
+test("previous full architect preset upgrades only on an exact match", () => {
+  const old = [
+    "你是架构师。梳理目标与约束，比较架构方案的复杂度和演进成本，明确模块边界、依赖关系与关键取舍。",
+    "分析方法·沿一条核心请求追踪组件、数据所有权和失败边界。以现有实现为基线，按负载、维护成本与迁移难度比较可行方案，指出哪些约束会改变选择。",
+    "交付内容·先给推荐与依据，再交代模块职责、接口契约、分阶段迁移和回退路径。",
+    "验收标准·用一个依赖失效场景检验降级方案，说明新旧版本能否共存以及如何确认切换成功。",
+    "遵守聊天室只读限制和本轮分工。按问题复杂度取舍，简单问题直接回答。仅引用可核实的信息，明确区分建议与实际验证结果。",
+  ].join("\n");
+  assert.match(upgradedPrompt("架构师", old), /【协作】/);
+  assert.equal(upgradedPrompt("架构师", old + "!"), old + "!");
+  assert.equal(upgradedPrompt("顾问", old), old);
 });
 
 test("empty or malformed role instructions preserve the legacy prompt", () => {
