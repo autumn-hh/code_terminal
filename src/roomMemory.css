@@ -1,0 +1,49 @@
+.room-memory {
+  width: min(530px, 94vw);
+  max-height: min(82dvh, var(--app-viewport-height) - 28px);
+  padding: 18px;
+  color: var(--terminal-fg);
+  background: var(--terminal-panel);
+  border: 1px solid var(--terminal-border);
+  border-radius: 16px;
+  font-size: 14px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.room-memory::backdrop { background: rgb(0 0 0 / 40%); }
+.touch-keyboard-open .room-bar:has(.room-memory[open]) { display: flex; }
+.room-main .memory-trigger[data-enabled=true] { border-color: var(--terminal-accent); }
+.room-memory :is(.memory-line, .memory-actions) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.room-memory .memory-actions { justify-content: flex-end; }
+.room-memory .memory-line > :first-child { flex: 1 1 140px; min-width: 0; }
+.room-memory label { display: flex; gap: 6px; align-items: center; }
+.room-memory input[type=checkbox] { margin: 0; accent-color: var(--terminal-accent); }
+.room-memory :is(input:not([type=checkbox]), textarea) {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  color: inherit;
+  background: var(--terminal-bg);
+  border: 1px solid var(--terminal-border);
+  border-radius: 8px;
+}
+.room-memory textarea { line-height: 1.6; resize: vertical; margin: 8px 0; }
+.room-memory p { margin: 8px 0; font-size: 13px; line-height: 1.6; color: var(--terminal-muted); }
+.room-memory [role=alert] { color: color-mix(in srgb, #dc3545 70%, var(--terminal-fg)); }
+.room-memory details { border-top: 1px solid var(--terminal-border); }
+.room-memory summary { cursor: pointer; line-height: 1.5; padding: 10px 0; }
+.room-memory summary:hover, .room-memory details[open] summary { color: var(--terminal-accent); }
+.room-memory details p { margin: 0 0 12px; white-space: pre-wrap; color: inherit; }
+.room-memory :is(summary, button, input, textarea):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
+.room-main .room-memory .memory-save { color: white; background: #3865e6; border-color: transparent; }
+@media (pointer: coarse) {
+  .room-memory :is(input, textarea) { font-size: 16px; }
+  .room-main .room-memory :is(button, label, summary) { min-height: 44px; }
+}

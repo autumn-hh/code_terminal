@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, MessagesSquare, Plus, Users } from "lucide-react";
 import { RoomMembers } from "./RoomMembers";
+import { RoomMemory } from "./RoomMemory";
 import { RoomTemplates } from "./RoomTemplates";
 import { MessageBody } from "./ChatMessages";
 import { advance, brands, context, createRoom, DiscussionBudget, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
@@ -34,6 +35,11 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     return saved.length ? saved : [createRoom(seeds)];
   });
   const room = rooms[0];
+  const memoryKey = "code-terminal.room-memory.v1." + projectId;
+  const [memoryEnabled, setMemoryEnabled] = useState(() => {
+    try { return localStorage.getItem(memoryKey) === "on"; } catch { return false; }
+  });
+  const [memoryNotice, setMemoryNotice] = useState("");
   const sessions = useMemo(() => new RoomSessions(projectId, invoke), [projectId, room.id, room.members, room.mode]);
   useEffect(() => () => sessions.clear(), [sessions]);
   const [membersOpen, setMembersOpen] = useState(true);
@@ -84,6 +90,16 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     setNotice(reason + "，已保留完成的发言。");
   }
 
+  function changeMemory(enabled: boolean) {
+    if (job) return;
+    // Previously shared references can remain in a provider's conversation history.
+    sessions.clear();
+    setMemoryEnabled(enabled);
+    setMemoryNotice("");
+    try { localStorage.setItem(memoryKey, enabled ? "on" : "off"); }
+    catch { setMemoryNotice("项目记忆开关仅对本次打开的聊天室生效。"); }
+  }
+
   useEffect(() => {
     if (!job || !speaker) return;
     const controller = new AbortController();
@@ -98,6 +114,12 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     const timer = window.setTimeout(async () => {
       if (paused || signal.aborted) return;
       try {
+        const memories = memoryEnabled ? await sessions.memoryFor(room) : [];
+        if (signal.aborted) return;
+        if (memoryEnabled) {
+          setMemoryNotice(!memories ? "项目记忆暂不可用，本次讨论继续。"
+            : memories.length ? "本次议题已引用 " + memories.length + " 条项目记忆" : "未匹配到相关项目记忆");
+        }
         if (run) {
           const action = run.reserve(queue, parallel ? room.members.length - sessions.draftCount : 1);
           if (action === "timeout") return expire();
@@ -110,7 +132,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           setUsed(run.used);
         }
         if (parallel) {
-          const errors = await sessions.independent(room, queue.filter(j => j.phase === "independent"), signal, setCompleted);
+          const errors = await sessions.independent(room, queue.filter(j => j.phase === "independent"), signal, setCompleted, memories ?? []);
           if (signal.aborted) return;
           if (errors.length) {
             setError(errors.join("。") + "。继续仅重试未完成的成员。");
@@ -119,7 +141,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           return;
         }
         const output = await sessions.speak(room, speaker, job, signal,
-          text => { if (!signal.aborted) setPartial(text); });
+          text => { if (!signal.aborted) setPartial(text); }, memories ?? []);
         if (signal.aborted) return;
         if (!output.trim()) throw new Error("未收到文字回复，请检查模型配置。");
         update({ posts: [...room.posts, { name: speaker.name, role: speaker.role,
@@ -134,11 +156,12 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
       }
     }, 100);
     return () => { clearTimeout(timer); clearTimeout(timeout); controller.abort(); };
-  }, [sessions, room, queue, paused, job, speaker]);
+  }, [sessions, room, queue, paused, job, speaker, memoryEnabled]);
 
   function start(next: Job[], fresh = false) {
     if (fresh || !next.length) {
       budget.current = fresh && smart ? new DiscussionBudget(room) : undefined;
+      setMemoryNotice(fresh && memoryEnabled ? "正在查找相关项目记忆…" : "");
       setUsed(0); setNotice("");
     }
     sessions.discardDrafts();
@@ -187,6 +210,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           </select>
           <button disabled={locked || !!draft} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
           <RoomTemplates projectId={projectId} room={room} disabled={locked || !!draft} onCreate={select} />
+          <RoomMemory key={room.id} room={room} sessions={sessions} enabled={memoryEnabled} disabled={locked} onChange={changeMemory} />
           <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : "只读讨论 · 本地保存"}</small>
         </header>
         <div className="room-log chat-messages" ref={log} onScroll={e => {
@@ -203,6 +227,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             <MessageBody text={partial || "正在思考…"}/></article>}
         </div>
         <footer className="room-compose">
+          {memoryNotice && <small className="room-progress" role="status">{memoryNotice}</small>}
           {notice && <small className="room-progress" role="status">{notice}</small>}
           {error && <p role="alert">{error}</p>}
           <div className="room-actions">

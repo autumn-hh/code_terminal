@@ -69,15 +69,18 @@ test("wall clock budget expires across a pause and disabled limits preserve old 
 });
 import { RoomSessions } from "../.test-dist/roomTransport.js";
 
-function discussionFixture(provider = "codex") {
+function discussionFixture(provider = "codex", search = () => []) {
   const room = createRoom([{ provider }, { provider }]);
   room.posts.push({ name: "我", text: "original topic" });
   room.members[0].rolePrompt = "design advice";
   const calls = [];
   let fault;
   const turns = new Map();
-  const pool = new RoomSessions("project", async (_, { request: r }) => {
+  const pool = new RoomSessions("project", async (command, { projectId, request: r }) => {
+    assert.equal(command, "codex_chat");
+    assert.equal(projectId, "project");
     calls.push(r);
+    if (r.action === "roomMemory") return search(r.query);
     if (r.action === "open") {
       assert.equal(r.sandbox, "read-only");
       assert.equal(r.discussion, true);
@@ -97,13 +100,104 @@ function discussionFixture(provider = "codex") {
       return { cursor: r.after + 1, events: [{ method: "turn/completed", params }] };
     }
   });
-  async function run(index, signal = new AbortController().signal) {
+  async function run(index, signal = new AbortController().signal, memories) {
     const member = room.members[index];
-    const text = await pool.speak(room, member, { id: member.id, round: 1 }, signal, () => {});
+    const text = await pool.speak(room, member, { id: member.id, round: 1 }, signal, () => {}, memories);
     room.posts.push({ name: member.name, provider, text });
   }
   return { room, pool, run, requests: action => calls.filter(c => c.action === action), fail: e => { fault = e; } };
 }
+
+test("room shares one bounded lookup across the first batch, retries and fresh sessions", async () => {
+  const rows = Array.from({length: 6}, (_, i) => ({ id: "mem_" + i, title: "note-" + i,
+    content: "x".repeat(1000) + "hidden tail", source: "private path" }));
+  const { room, pool, requests, fail, run } = discussionFixture("codex", () => rows);
+  room.mode = "smart";
+  room.posts[0].text = "@所有人， original\n topic";
+  const first = schedule(room, room.posts[0].text, "").slice(0, 2);
+  const signal = new AbortController().signal;
+  const lookup = pool.memoryFor(room);
+  assert.equal(pool.memoryFor(room), lookup);
+  const memories = await lookup;
+  assert.equal(memories.length, 4);
+  fail(new Error("offline"));
+  assert.equal((await pool.independent(room, first, signal, () => {}, memories)).length, 1);
+  assert.deepEqual(await pool.independent(room, first, signal, () => {}, await pool.memoryFor(room)), []);
+  room.posts.push(...pool.publishDrafts(first));
+  for (const {text} of requests("send")) {
+    assert.match(text, /项目记忆仅供参考/);
+    assert.match(text, /note-0/);
+    assert.match(text, /note-3/);
+    assert.doesNotMatch(text, /hidden tail|note-4|private path|mem_0|answer-/);
+  }
+  assert.doesNotMatch(JSON.stringify(room), /note-0|mem_0/);
+  await run(0, signal, await pool.memoryFor(room));
+  assert.doesNotMatch(requests("send").at(-1).text, /note-0/);
+  fail("会话已关闭或不属于该项目");
+  await run(0, signal, await pool.memoryFor(room));
+  assert.match(requests("send").at(-1).text, /note-0/);
+  assert.deepEqual(requests("roomMemory"), [{ action: "roomMemory", query: "original topic" }]);
+  assert.equal(requests("saveRoomMemory").length, 0);
+  await pool.saveMemory(room.id, "Decision", "Only this");
+  assert.deepEqual(requests("saveRoomMemory"), [
+    { action: "saveRoomMemory", roomId: room.id, title: "Decision", content: "Only this" },
+  ]);
+  pool.clear();
+});
+
+test("new user posts replace pending memory and offline lookups keep discussion usable", async () => {
+  let finish;
+  const { room, pool, requests, run } = discussionFixture("gemini", query => {
+    if (query === "original topic") return new Promise(resolve => { finish = resolve; });
+    if (query === "offline") throw new Error("MCP unavailable");
+    return [{ title: "New note", content: query }];
+  });
+  const previous = pool.memoryFor(room);
+  room.posts.push({ name: "我", text: "@Gemini " + "新".repeat(300) });
+  const next = pool.memoryFor(room);
+  finish([{ title: "Stale note", content: "previous" }]);
+  await previous;
+  assert.equal(next, pool.memoryFor(room));
+  assert.equal(requests("roomMemory")[1].query, "新".repeat(256));
+  await run(0, undefined, await next);
+  assert.match(requests("send")[0].text, /New note/);
+  assert.doesNotMatch(requests("send")[0].text, /Stale note/);
+  room.posts.push({ name: "我", text: "offline" });
+  assert.equal(await pool.memoryFor(room), null);
+  await run(0);
+  assert.doesNotMatch(requests("send")[1].text, /New note|项目记忆/);
+  assert.equal(requests("roomMemory").length, 3);
+  room.posts.push({ name: "我", text: "offline" });
+  assert.equal(await pool.memoryFor(room), null);
+  assert.equal(requests("roomMemory").length, 4);
+  pool.clear();
+});
+
+test("Claude receives the references again in its non-persistent read-only sessions", async () => {
+  const { room, pool, run, requests } = discussionFixture("claude", () => [{ title: "MCP", content: "Shared result" }]);
+  await run(0);
+  assert.equal(requests("roomMemory").length, 0);
+  await run(0, undefined, await pool.memoryFor(room));
+  await run(0, undefined, await pool.memoryFor(room));
+  assert.equal(requests("roomMemory").length, 1);
+  for (const { text } of requests("send").slice(1)) assert.match(text, /Shared result/);
+  pool.clear();
+});
+
+test("a stalled MCP lookup times out once and cannot change the discussion when it returns", async t => {
+  let finish;
+  const { room, pool, requests } = discussionFixture("dsh", () => new Promise(resolve => { finish = resolve; }));
+  const timer = t.mock.method(globalThis, "setTimeout", (fn, ms) => {
+    assert.equal(ms, 6000);
+    queueMicrotask(fn);
+  });
+  assert.equal(await pool.memoryFor(room), null);
+  timer.mock.restore();
+  finish([{ title: "Too late", content: "ignored" }]);
+  assert.equal(await pool.memoryFor(room), null);
+  assert.equal(requests("roomMemory").length, 1);
+  pool.clear();
+});
 
 test("same-provider speakers reuse separate sessions and only receive unseen posts", async () => {
   const { room, pool, run, requests } = discussionFixture();

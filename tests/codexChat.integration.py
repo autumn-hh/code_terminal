@@ -1,4 +1,4 @@
-"""Exercise a real Codex CLI with a loopback-only model and temporary workspace."""
+"""Exercise a real Codex CLI with a loopback-only model and temporary MCP server."""
 
 import os, tempfile, subprocess, socket, json, urllib.request, urllib.error, time, secrets
 from pathlib import Path
@@ -164,6 +164,73 @@ else:
 
     backend = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Backend)
     threading.Thread(target=backend.serve_forever, daemon=True).start()
+    # Exercise Codex's actual stdio bridge without accessing the user's MCP storage.
+    context = d / "context.py"
+    context.write_text(
+        r"""
+import json, sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent
+project_id = "prj_" + "a" * 32
+active = dict(id="mem_" + "a" * 32, title="Shared decision", content="Use the local test service.",
+              type="decision", status="active", reason="internal-only")
+names = ["storage_status", "project_list", "project_open", "memory_list", "project_search", "memory_remember"]
+
+
+def call(name, args):
+    with (root / "mcp_calls.jsonl").open("a", encoding="utf8") as log:
+        print(json.dumps([name, args]), file=log)
+    if name == "storage_status":
+        return dict(configured=True, storageRoot=str(root))
+    if name == "project_list":
+        if (root / "registered").exists():
+            return [dict(id=project_id, rootPath=str(root))]
+        return [dict(id="prj_other", rootPath=str(root.parent))]
+    if name == "project_open":
+        assert Path(args["root"]).samefile(root) and args["mode"] == "auto"
+        path = root.parent if (root / "wrong-project").exists() else root
+        return dict(id=project_id, name="Mock project", rootPath=str(path))
+    assert args["projectId"] == project_id
+    if name == "memory_list":
+        assert args["status"] == "active"
+        return [active, dict(active, id="mem_" + "b" * 32, status="stale", content="internal-only"),
+                dict(active, id="umem_" + "c" * 32, content="internal-only")]
+    if name == "project_search":
+        return [dict(active, kind="memory"), dict(active, kind="chunk", content="internal-only"),
+                dict(active, kind="memory", id="mem_" + "e" * 32, status="candidate", content="internal-only")]
+    if name == "memory_remember":
+        assert args["type"] == "decision" and args["externalEventId"]
+        return dict(active, id="mem_" + args["externalEventId"][:32], title=args["title"], content=args["content"])
+    raise AssertionError(name)
+
+
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    method = request["method"]
+    params = request.get("params", {})
+    if method == "initialize":
+        result = dict(protocolVersion=params["protocolVersion"], capabilities={"tools": {}},
+                      serverInfo=dict(name="project-context-mcp", version="1.0"))
+    elif method == "tools/list":
+        result = dict(tools=[dict(name=n, description=n, inputSchema={"type": "object"}) for n in names])
+    elif method == "tools/call":
+        if (root / "offline").exists():
+            result = dict(isError=True, content=[dict(type="text", text="internal-only")])
+        elif params["name"] == "project_search" and (root / "indexing").exists():
+            result = dict(structuredContent={"partial": True, "result": [dict(kind="chunk", content="internal-only")]},
+                          content=[dict(type="text", text="internal-only")])
+        else:
+            value = call(params["name"], params.get("arguments", {}))
+            result = dict(structuredContent={"result": value}, content=[dict(type="text", text="internal-only")])
+    else:
+        result = {}
+    print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
+""",
+        encoding="utf8",
+    )
     (d / "cli" / "config.toml").write_text(
         """model_provider = "localtest"
 model = "gpt-5"
@@ -171,8 +238,11 @@ model = "gpt-5"
 name = "localtest"
 base_url = "http://127.0.0.1:%d/v1"
 wire_api = "responses"
+[mcp_servers.project-context]
+command = %s
+args = [%s]
 """
-        % backend.server_port
+        % (backend.server_port, json.dumps(sys.executable), json.dumps(str(context)))
     )
     exe = "code-terminal-server.exe" if os.name == "nt" else "code-terminal-server"
     proc = subprocess.Popen(
@@ -223,6 +293,57 @@ wire_api = "responses"
             == "blocked"
         )
         print("auth ok")
+
+        def mcp_calls(name):
+            lines = (d / "mcp_calls.jsonl").read_text(encoding="utf8").splitlines()
+            return [args for method, args in map(json.loads, lines) if method == name]
+
+        def reject_memory(request):
+            try:
+                chat(**request)
+            except RuntimeError as error:
+                assert error.args[0] == 400 and "internal-only" not in str(error)
+            else:
+                raise AssertionError("Unexpected memory request success")
+
+        read = dict(action="roomMemory", query="")
+        save = dict(action="saveRoomMemory", roomId="room-1", title="Decision", content="Only this conclusion.")
+        for request in (read, save):
+            assert post("codex_chat", {"projectId": project, "request": request}, False) == "blocked"
+        expected = [dict(id="mem_" + "a" * 32, title="Shared decision", content="Use the local test service.")]
+        assert chat(**read) == expected
+        assert chat(**dict(read, query="Shared decision")) == expected
+        assert mcp_calls("memory_list") and mcp_calls("project_search")[-1]["query"] == "Shared decision"
+        reject_memory(dict(read, query="x" * 257))
+        reject_memory(dict(read, root=tmp))
+        reject_memory(dict(save, roomId="../another"))
+        reject_memory(dict(save, projectId="prj_another"))
+        reject_memory(dict(save, content="   "))
+        reject_memory(dict(save, content="diff --git a/local b/local"))
+        (d / "wrong-project").touch()
+        reject_memory(save)
+        (d / "wrong-project").unlink()
+        assert not mcp_calls("memory_remember")
+        saved = chat(**save)
+        assert chat(**save) == saved
+        writes = mcp_calls("memory_remember")
+        assert saved == {"id": "mem_" + writes[0]["externalEventId"][:32]}
+        assert len(writes) == 2 and writes[0]["externalEventId"] == writes[1]["externalEventId"]
+        for item in writes:
+            assert item["title"] == save["title"] and item["content"] == save["content"]
+            assert item["sourceKind"] == "code-terminal-room" and item["sourceRef"] == "room:room-1"
+        assert chat(**dict(save, content="A different conclusion.")) != saved
+        (d / "registered").touch()
+        (d / "indexing").touch()
+        before = len(mcp_calls("project_open"))
+        assert chat(**dict(read, query="SHARED")) == expected
+        assert chat(**dict(read, query="unrelated")) == []
+        assert len(mcp_calls("project_open")) == before
+        assert not efforts, "Reading or saving project memory should not invoke a model"
+        (d / "offline").touch()
+        reject_memory(read)
+        print("MCP project memory, retry and offline error ok")
+
         assert set(chat("providers")) == {"codex", *providers}
         assert "flash" in chat("geminiModels", provider="gemini")
         for provider in providers:
@@ -253,6 +374,8 @@ wire_api = "responses"
             assert data["sandbox"]["type"] == "readOnly"
             if name == "codex":
                 assert data["approvalPolicy"] == "never"
+                rows = chat("mcpStatus", **opts)
+                assert all(r["state"] == "disabled" and not r["count"] for r in rows if r["name"] == "project-context")
             cursor = data.get("cursor", 0)
             messages = {
                 "claude": ("discussion",),  # --no-session-persistence

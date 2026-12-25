@@ -21,6 +21,8 @@ mod claude_chat;
 mod claude_history;
 #[path = "gemini_history.rs"]
 mod gemini_history;
+#[path = "room_memory.rs"]
+mod room_memory;
 const LOCAL_PROVIDERS: [&str; 4] = ["claude", "gemini", "dsh", "grok"];
 #[path = "claude_cli.rs"]
 mod claude_cli;
@@ -242,6 +244,14 @@ impl Session {
     }
 
     fn call(&self, method: &str, params: Value) -> Response {
+        self.call_until(method, params, Instant::now() + RPC_TIMEOUT)
+    }
+
+    fn call_until(&self, method: &str, params: Value, deadline: Instant) -> Response {
+        let timeout = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("Codex 请求超时")?
+            .min(RPC_TIMEOUT);
         let id = Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel();
         {
@@ -254,7 +264,7 @@ impl Session {
         let result = self
             .write(json!({"id":id,"method":method,"params":params}))
             .and_then(|_| {
-                rx.recv_timeout(RPC_TIMEOUT)
+                rx.recv_timeout(timeout)
                     .map_err(|_| format!("Codex {method} 超时或服务断开，请检查会话状态"))?
             });
         self.pending.lock().unwrap().remove(&id);
@@ -415,6 +425,10 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
     // hold the registry lock while waiting on either of them.
     let result = (|| -> Result<_, String> {
         let chat = connected_session(project, cwd)?;
+        if request["discussion"] == true {
+            // Only the workbench may write a reviewed decision to project memory.
+            params["config"] = room_memory::discussion_config(&chat)?;
+        }
         let mut response = if let Some(id) = resume {
             let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
             validate_thread(&read["thread"], cwd, Some(id))?;
@@ -480,6 +494,9 @@ pub(crate) fn close_project(project_id: &str) {
 pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Response {
     let cwd = cwd.to_str().ok_or("项目路径无效")?;
     let action = request["action"].as_str().ok_or("缺少对话操作")?;
+    if matches!(action, "roomMemory" | "saveRoomMemory") {
+        return room_memory::request(project_id, cwd, request);
+    }
     if action == "claudeHistory" { return Ok(claude_history::list(cwd)); }
     if action == "claudeModels" { return Ok(claude_history::models(cwd)); }
     if action == "geminiHistory" { return Ok(gemini_history::list(cwd)); }

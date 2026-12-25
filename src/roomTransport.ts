@@ -1,5 +1,5 @@
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream.js";
-import { promptFor, type Job, type Member, type Post, type Room } from "./roomLogic.js";
+import { promptFor, type Job, type Member, type Post, type ProjectMemory, type Room } from "./roomLogic.js";
 
 type Snapshot = {
   sessionId: string;
@@ -17,13 +17,52 @@ type Session = { sessionId: string; threadId: string; cursor: number; seen: numb
 export class RoomSessions {
   private idle = new Map<string, Session>();
   private drafts = new Map<string, Post>();
+  private memory?: { topic: Post; result: Promise<ProjectMemory[] | null> };
   get draftCount() { return this.drafts.size; }
   constructor(private projectId: string, private invoke: Invoke) {}
 
   clear() {
+    this.memory = undefined;
     this.drafts.clear();
     for (const session of this.idle.values()) void session.close();
     this.idle.clear();
+  }
+
+  searchMemory(query: string) {
+    return this.invoke<ProjectMemory[]>("codex_chat", {
+      projectId: this.projectId, request: { action: "roomMemory", query },
+    });
+  }
+
+  saveMemory(roomId: string, title: string, content: string) {
+    return this.invoke<{ id: string }>("codex_chat", {
+      projectId: this.projectId, request: { action: "saveRoomMemory", roomId, title, content },
+    });
+  }
+
+  // Share one in-memory snapshot across rounds, retries and a manual summary. A new
+  // user post always starts a new lookup, even when the text is identical.
+  memoryFor(room: Room): Promise<ProjectMemory[] | null> {
+    const topic = [...room.posts].reverse().find(p => !p.provider);
+    if (!topic) return Promise.resolve([]);
+    if (this.memory?.topic !== topic) {
+      const text = topic.text.replace(/^@[^\s，,：:。]+[\s，,：:。]*/u, "").replace(/\s+/gu, " ").trim();
+      const query = Array.from(text).slice(0, 256).join("");
+      this.memory = { topic, result: query ? this.lookup(query) : Promise.resolve([]) };
+    }
+    return this.memory.result;
+  }
+
+  private async lookup(query: string) {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const rows = await Promise.race([
+        this.searchMemory(query),
+        new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 6000); }),
+      ]);
+      return rows?.slice(0, 4) ?? null;
+    } catch { return null; }
+    finally { clearTimeout(timeout); }
   }
 
   discardDrafts() {
@@ -35,11 +74,11 @@ export class RoomSessions {
   }
 
   // Keep successful answers across pause/retry without exposing them to unfinished speakers.
-  async independent(room: Room, jobs: Job[], signal: AbortSignal, progress: (count: number) => void) {
+  async independent(room: Room, jobs: Job[], signal: AbortSignal, progress: (count: number) => void, memories?: ProjectMemory[]) {
     const results = await Promise.allSettled(jobs.map(async job => {
       if (this.drafts.has(job.id)) return;
       const member = room.members.find(m => m.id === job.id)!;
-      const text = await this.speak(room, member, job, signal, () => {});
+      const text = await this.speak(room, member, job, signal, () => {}, memories);
       if (signal.aborted) {
         // A sibling may have triggered cancellation after speak retained this answer.
         void this.idle.get(job.id)?.close();
@@ -63,7 +102,7 @@ export class RoomSessions {
   }
 
   async speak(room: Room, member: Member, job: Job, signal: AbortSignal,
-    onText: (full: string) => void): Promise<string> {
+    onText: (full: string) => void, memories?: ProjectMemory[]): Promise<string> {
     const provider = member.provider;
     const model = member.model || undefined;
     const call = <T>(action: string, args: object) => this.invoke<T>("codex_chat", {
@@ -88,7 +127,7 @@ export class RoomSessions {
     const send = (target: Session) => {
       check();
       return call<{ turn: Turn }>("send", {
-        sessionId: target.sessionId, text: promptFor(room, member, job, target.seen), model,
+        sessionId: target.sessionId, text: promptFor(room, member, job, target.seen, memories), model,
         discussion: true, approvalMode: provider === "gemini" ? "plan" : undefined,
       });
     };

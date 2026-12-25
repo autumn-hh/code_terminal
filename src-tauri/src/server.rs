@@ -890,7 +890,10 @@ async fn codex_chat(
     }
     let path = codex_project_path(&state, &project_id)?;
     tokio::task::spawn_blocking(move || {
-        if request.get("action").and_then(|v| v.as_str()) == Some("open") {
+        if matches!(
+            request["action"].as_str(),
+            Some("open" | "roomMemory" | "saveRoomMemory")
+        ) {
             terminal_lifecycle::check_task_capacity().map_err(ApiError::busy)?;
         }
         codex_chat::chat_request(&project_id, Path::new(&path), request)
