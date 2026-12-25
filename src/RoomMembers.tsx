@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { ArrowUp, Box, Plus, X } from "lucide-react";
+import { ArrowUp, Box, ChevronRight, Plus, X } from "lucide-react";
 import { ChatPicker } from "./ChatPicker";
-import { brands, invalidName, type Member } from "./roomLogic";
+import { brands, invalidName, rolePromptFor, type Member } from "./roomLogic";
 import { invoke } from "./tauriRuntime";
 import "./roomMembers.css";
 
@@ -77,6 +77,7 @@ export function RoomMembers({ projectId, members, disabled, onChange, onDetected
       const label = (value: string) => m.provider === "claude" && typeof labels[value] === "string"
         ? (value ? "" : "默认 · ") + labels[value] : value || "默认模型";
       const invalid = invalidName(m, members);
+      const prompt = rolePromptFor(m);
       return <div className="room-member" key={m.id} role="group" aria-label={"成员 " + (index + 1)}>
         <div className="room-member-line">
           {index > 0 && <button type="button" disabled={disabled} title="向前移动，首位负责主持" aria-label={"上移 " + m.name}
@@ -104,6 +105,16 @@ export function RoomMembers({ projectId, members, disabled, onChange, onDetected
             choices={[...new Set(["", ...options, m.model])].map(value => ({ value, label: label(value) }))}
             onChange={model => update({ model })} />
         </div>
+        <details className="room-role-prompt">
+          <summary>
+            <ChevronRight size={14} aria-hidden="true" />角色提示词
+            <span>{prompt.trim() ? "已设置" : "可选"}</span>
+          </summary>
+          <textarea aria-label={(m.name || "成员 " + (index + 1)) + " 的角色提示词"}
+            rows={4} disabled={disabled} value={prompt}
+            placeholder="例如，重点检查边界条件，给出可复现的测试步骤。"
+            onChange={e => update({ rolePrompt: e.target.value })} />
+        </details>
         {invalid && <small>名称需唯一且方便 @点名，请避开空格、标点和“所有人”。</small>}
         {missing && <small>主机未检测到 {brands[m.provider]}，请切换连接。</small>}
       </div>;

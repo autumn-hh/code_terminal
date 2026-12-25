@@ -35,6 +35,31 @@ test("discussion only seeds public model choices and gives duplicate providers d
   assert.equal(schedule({...room,mode:"manual"}, "@所有人 question", "").length, 2);
 });
 
+test("discussion restores each speaker's own instructions across rounds and summary", () => {
+  const room = createRoom([{ provider: "codex" }, { provider: "codex" }]);
+  room.members[0].rolePrompt = "先列依赖\n再估算成本";
+  room.members[1].rolePrompt = "检查异常分支";
+  const saved = JSON.parse(JSON.stringify(room));
+  for (const job of schedule(saved, "topic", "")) {
+    const member = saved.members.find(m => m.id === job.id);
+    const prompt = promptFor(saved, member, job);
+    assert.ok(prompt.includes(member.rolePrompt));
+    assert.ok(!prompt.includes(saved.members.find(m => m !== member).rolePrompt));
+    assert.match(prompt, /只读讨论/);
+    if (job.summary) assert.match(prompt, /总结讨论/);
+  }
+});
+
+test("empty or malformed role instructions preserve the legacy prompt", () => {
+  const room = createRoom([]);
+  const member = room.members[0];
+  const job = schedule(room, "topic", "")[0];
+  const original = promptFor(room, member, job);
+  for (const rolePrompt of ["", " \n ", null, 123]) {
+    assert.equal(promptFor(room, { ...member, rolePrompt }, job), original);
+  }
+});
+
 test("discussion shares completed posts and stops on unanimous agreement with one summary", () => {
   const room = createRoom([]);
   let jobs = schedule(room, "topic", "");

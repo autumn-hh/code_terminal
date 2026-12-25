@@ -42,6 +42,43 @@
   background: color-mix(in srgb, var(--terminal-accent) 12%, transparent);
 }
 .room-members button:disabled { opacity: .58; cursor: default; }
-.room-members :is(input,button):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
+.room-members :is(input,button,summary,textarea):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
 .room-members small { font-size: 12px; color: var(--terminal-muted); overflow-wrap: anywhere; }
 .room-member input[aria-invalid=true] { border-color: #d87354; }
+.room-role-prompt summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--terminal-muted);
+  cursor: pointer;
+}
+.room-role-prompt summary::-webkit-details-marker { display: none; }
+.room-role-prompt summary span { margin-left: auto; }
+.room-role-prompt summary:hover, .room-role-prompt[open] summary { color: var(--terminal-accent); }
+.room-role-prompt[open] summary svg { transform: rotate(90deg); }
+.room-role-prompt textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  padding: 7px;
+  margin-top: 4px;
+  border: 1px solid var(--terminal-border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--terminal-fg);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+@container room (max-width: 739px) {
+  .room-grid:not(.collapsed) > .room-members:has(.room-role-prompt[open]) {
+    align-items: flex-start;
+    max-height: min(300px, 45dvh);
+  }
+  .room-role-prompt textarea { font-size: 16px; }
+}
