@@ -48,6 +48,20 @@ export type Board = { tiles: Tiles; slots: Binding[] };
 export const bindingKey = (b: Binding) => paneKey(b.projectId, b.pane);
 export const protectedChat = (s?: Status) => !!(s?.busy || s?.pending || s?.hasDraft);
 
+type ObservedTurn = { sessionId: string; turnId: string; state: string };
+type Timing = { started?: number; ended?: number };
+
+// Measure only turns seen running in this window. Loading history must not trigger a notification.
+export function observeTurn(previous: (Timing & { task?: ObservedTurn }) | undefined,
+  task: ObservedTurn | undefined, now: number): Timing {
+  if (!task) return {};
+  const same = previous?.task?.sessionId === task.sessionId && previous.task.turnId === task.turnId;
+  const started = same ? previous.started : undefined;
+  if (task.state === "inProgress") return { started: started ?? now };
+  if (started === undefined) return {};
+  return { started, ended: previous?.ended ?? now };
+}
+
 export function restoreBoard(raw: Partial<Board> | null, ids: string[], fallback: Tiles): Board {
   const tiles = readTiles(raw?.tiles ?? fallback, false);
   const used = new Set<string>();

@@ -27,9 +27,10 @@ import {
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { availablePane, bindingKey, bindSlot, protectedChat, restoreBoard, type Board, focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles, type Layout, type Pane, type Tiles } from "./chatPanes";
-import type { ChatStatus, ChatTarget } from "./CodexChat";
+import { availablePane, bindingKey, bindSlot, observeTurn, protectedChat, restoreBoard, type Board, focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles, type Layout, type Pane, type Tiles } from "./chatPanes";
+import type { ChatTarget } from "./CodexChat";
 import { ChatPicker } from "./ChatPicker";
+import { ChatTasks, type TimedChat } from "./ChatTasks";
 import { CodexSessionCache, codexSessionProjectKey } from "./codexSessionCache";
 import { CopySessionLink, readSessionLink, SessionLinkPreview } from "./SessionLink";
 import {
@@ -246,7 +247,7 @@ export function App() {
     catch { /* Keep layout changes for the current window. */ }
   }, [savedBoard, sessionLink]);
   const [chatTargets, setChatTargets] = useState<Record<string, ChatTarget>>({});
-  const [chatStates, setChatStates] = useState<Record<string, ChatStatus & { finished?: boolean }>>({});
+  const [chatStates, setChatStates] = useState<Record<string, TimedChat>>({});
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [backgroundMenuOpen, setBackgroundMenuOpen] = useState(false);
@@ -384,8 +385,6 @@ export function App() {
     .sort((a, b) => (a.slot ?? 6) - (b.slot ?? 6));
   const target = chatTargets[activeKey];
   const chatStatus = chatStates[activeKey] ?? { busy: false, pending: false };
-  const pendingCount = conversations.filter(c => c.status?.pending).length;
-  const runningCount = conversations.filter(c => c.status?.busy).length;
   const chatBlocked = "当前对话仍在运行，请先中断或等待回复完成。";
   const draftBlocked = "该窗口有未发送的草稿，请先处理草稿或另选窗口。";
   useEffect(() => {
@@ -1685,9 +1684,9 @@ export function App() {
               state.projects.map((project) => {
                 const isActiveProject = project.id === currentProject?.id;
                 const sessionsHere = panes.map(p => chatStates[paneKey(project.id, p)]);
-                const running = sessionsHere.filter(s => s?.busy).length;
+                const running = sessionsHere.filter(s => s?.turnActive).length;
                 const pending = sessionsHere.filter(s => s?.pending).length;
-                const finished = sessionsHere.filter(s => s?.finished).length;
+                const finished = sessionsHere.filter(s => s?.ended).length;
                 const isSessionsExpanded = isActiveProject && expandedSessionProjectId === project.id;
                 const sessionKey = codexSessionProjectKey(project);
                 const sessions = codexSessionsByProject[sessionKey] ?? codexSessionCache.get(project) ?? [];
@@ -2120,8 +2119,15 @@ export function App() {
           <nav className="workbench-tools" aria-label="工作区工具">
             <button className="mobile-project-menu-button" aria-label="切换项目" onClick={()=>setMobileProjectsOpen(true)}><PanelLeftOpen size={17}/></button>
             <button aria-pressed={showChat} onClick={()=>{setTerminalMode(false);setBackgroundMenuOpen(false);}}>
-              <MessageSquare size={15} aria-hidden="true" />对话{pendingCount ? ' · 待确认 ' + pendingCount : runningCount ? ' · 运行中 ' + runningCount : ''}
+              <MessageSquare size={15} aria-hidden="true" />对话
             </button>
+            <ChatTasks entries={conversations} onLocate={({project, pane}) => {
+              selectPane(project.id, pane);
+              setTerminalMode(false);
+              setBackgroundMenuOpen(false);
+              setSettingsOpen(false);
+              setMobileProjectsOpen(false);
+            }} />
             <button aria-pressed={view === "room"} onClick={() => { setView("room"); setBackgroundMenuOpen(false); }}>
               <MessagesSquare size={15} aria-hidden="true" />聊天室
             </button>
@@ -2141,7 +2147,7 @@ export function App() {
                   if (hidden && !protectedChat(status) && !status?.occupied && !status?.threadId) return null;
                   return <option key={key} value={key}>
                     {hidden ? "后台" : "窗口 " + (slot + 1)} · {project.name} · {title}
-                    {status?.pending ? " · 待确认" : status?.busy ? " · 运行中" : status?.hasDraft ? " · 草稿" : status?.finished ? " · 已结束" : status?.occupied ? " · 空闲" : ""}
+                    {status?.pending ? " · 待确认" : status?.turnActive ? " · 运行中" : status?.hasDraft ? " · 草稿" : status?.ended ? " · 已结束" : status?.occupied ? " · 空闲" : ""}
                   </option>;
                 })}
               </select>
@@ -2202,10 +2208,8 @@ export function App() {
                       target={chat}
                       visible={visible}
                       onStatus={(status) => {
-                        setChatStates((prev) => ({ ...prev, [key]: { ...status,
-                          finished: !status.turnActive && !!status.occupied && status.provider === prev[key]?.provider &&
-                            (prev[key]?.finished || prev[key]?.turnActive),
-                        } }));
+                        const now = Date.now();
+                        setChatStates(prev => ({ ...prev, [key]: { ...status, ...observeTurn(prev[key], status.task, now) } }));
                         if (status.provider !== chat?.provider || (status.threadId && status.threadId !== chat?.threadId)) {
                           setChatTargets((prev) => ({ ...prev, [key]: {
                             projectId: project.id, serial: chat?.serial ?? 0,

@@ -100,6 +100,7 @@ export interface ChatTarget {
   initialModel?: string;
 }
 export interface ChatStatus {
+  task?: { sessionId: string; turnId: string; phase: string; state: string; offline: boolean };
   turnActive?: boolean;
   occupied?: boolean;
   model?: string;
@@ -108,6 +109,23 @@ export interface ChatStatus {
   busy: boolean;
   threadId?: string;
   pending: boolean;
+}
+
+function taskPhase(type?: string) {
+  switch (type) {
+    case "reasoning": return "分析问题";
+    case "plan": return "制定计划";
+    case "agentMessage": return "生成回复";
+    case "commandExecution": return "执行命令";
+    case "fileChange": return "修改文件";
+    case "mcpToolCall": return "调用 MCP 工具";
+    case "dynamicToolCall":
+    case "functionCallOutput": return "调用工具";
+    case "collabAgentToolCall": return "协同处理";
+    case "webSearch": return "搜索网页";
+    case "contextCompaction": return "压缩上下文";
+    default: return "处理中";
+  }
 }
 
 function cached(key: string): Connection | null {
@@ -252,14 +270,22 @@ export function CodexChat({
   const hasDraft = !!draft || !!paths.length;
   const live = useRef(false);
   live.current = !!active || busy || !!prompt;
+  // Publish only phase changes, never message text or individual token deltas.
+  const latest = stream.turns[stream.turns.length - 1];
+  const turn = active && active !== latest?.id ? stream.turns.find(t => t.id === active) : latest;
+  const turnId = active || turn?.id;
+  const state = active ? "inProgress" : turn?.status;
+  const phase = taskPhase(turn?.items?.[turn.items.length - 1]?.type);
+  const disconnected = !!offline;
   useEffect(() => {
     current.current.onStatus({
+      task: session && turnId && state ? { sessionId: session, turnId, phase, state, offline: disconnected } : undefined,
       provider, model, hasDraft, occupied: !!threadId || !!session,
       busy: !!active || busy, turnActive: !!active,
       threadId: hasHistory ? threadId : undefined,
       pending: !!prompt,
     });
-  }, [active, busy, threadId, prompt, provider, model, hasDraft, session]);
+  }, [active, busy, threadId, prompt, provider, model, hasDraft, session, turnId, state, phase, disconnected]);
 
   function adopt(data: Snapshot) {
     const { sessionId, thread } = data;

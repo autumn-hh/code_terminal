@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeTurn, receive } from "../.test-dist/chatStream.js";
+import { observeTurn } from "../.test-dist/chatPanes.js";
+
+test("task clock ignores history and preserves timing across progress, completion and reconnects", () => {
+  const task = {sessionId: "s", turnId: "t", state: "inProgress"};
+  const done = {...task, state: "completed"};
+  assert.deepEqual(observeTurn(undefined, done, 5), {});
+  const first = {task, ...observeTurn(undefined, task, 10)};
+  assert.deepEqual(observeTurn(first, task, 15), {started:10});
+  const finished = observeTurn(first, done, 20);
+  assert.deepEqual(finished, {started:10, ended:20});
+  assert.deepEqual(observeTurn({...finished, task:done}, done, 30), finished);
+  assert.deepEqual(observeTurn(first, {...done, sessionId:"other"}, 40), {});
+  assert.deepEqual(observeTurn(first, {...task, turnId:"next"}, 50), {started:50});
+  assert.deepEqual(observeTurn(first, undefined, 60), {});
+});
 
 import { availablePane, bindSlot, bindingKey, protectedChat, restoreBoard, focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles } from "../.test-dist/chatPanes.js";
 
