@@ -13,8 +13,8 @@
 .chat-turn {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-block: 16px;
+  gap: 8px;
+  padding-block: 10px;
 }
 
 .chat-question {
@@ -41,7 +41,11 @@
   font-size: 12px;
 }
 
-.chat-messages article > footer { margin-top: 4px; flex-wrap: wrap; }
+.chat-messages article > footer { margin-top: 2px; flex-wrap: wrap; gap: 2px 6px; }
+.chat-answer > footer > .chat-copy { padding: 5px; }
+.chat-answer > footer > .chat-tool-group { max-width: 100%; }
+.chat-answer > footer > .chat-tool-group[open] { flex-basis: 100%; color: var(--terminal-fg); font-size: max(15px, var(--terminal-font-size, 15px)); }
+.chat-answer > footer > .chat-tool-group > summary { padding-block: 2px; gap: 5px; }
 .chat-question > footer { justify-content: flex-end; }
 .chat-copy {
   background: transparent;
@@ -55,8 +59,6 @@
   background: var(--ui-hover);
 }
 
-.chat-markdown > :first-child { margin-top: 0; }
-.chat-markdown > :last-child { margin-bottom: 0; }
 .chat-markdown :is(p, ul, ol, blockquote, .chat-table, .chat-code) { margin: 0.85em 0; }
 .chat-markdown :is(ul, ol) { padding-inline-start: 1.6em; }
 .chat-markdown :is(ul, ol) :is(ul, ol) { margin: 0; }
@@ -65,6 +67,8 @@
 .chat-markdown h2 { font-size: 1.25em; }
 .chat-markdown h3 { font-size: 1.1em; }
 .chat-markdown hr { border: none; border-top: 1px solid var(--ui-line); margin-block: 1.5em; }
+.chat-markdown > :first-child { margin-top: 0; }
+.chat-markdown > :last-child { margin-bottom: 0; }
 .chat-markdown a { color: var(--terminal-accent); text-underline-offset: 3px; }
 .chat-markdown blockquote { color: var(--terminal-muted); padding-left: 1em; border-left: 3px solid var(--terminal-border); }
 .chat-table { overflow-x: auto; scrollbar-width: thin; }

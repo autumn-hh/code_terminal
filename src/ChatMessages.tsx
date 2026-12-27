@@ -165,7 +165,7 @@ function ToolResult({ item }: { item: Item }) {
   );
 }
 
-const Message = memo(function Message({ item }: { item: Item }) {
+const Message = memo(function Message({ item, children }: { item: Item; children?: ReactNode }) {
   switch (item.type) {
     case "userMessage":
     case "agentMessage": {
@@ -182,6 +182,7 @@ const Message = memo(function Message({ item }: { item: Item }) {
                 {new Date(item.completedAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
               </time>
             )}
+            {children}
           </footer>
         </article>
       );
@@ -274,14 +275,35 @@ function ToolGroup({ items, running }: { items: Item[]; running: boolean }) {
   );
 }
 
+function turnMessages(turn: Turn) {
+  const rows = groupActivities(turn.items);
+  const running = turn.status === "inProgress";
+  const messages: ReactNode[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const next = rows[i + 1];
+    if (Array.isArray(row)) {
+      messages.push(<ToolGroup key={row[0].id} items={row} running={running} />);
+    } else if (row.type === "agentMessage" && row.text && Array.isArray(next)) {
+      messages.push(
+        <Message key={row.id} item={row}>
+          <ToolGroup key={next[0].id} items={next} running={running} />
+        </Message>
+      );
+      i++;
+    } else {
+      messages.push(<Message key={row.id} item={row} />);
+    }
+  }
+  return messages;
+}
+
 export function ChatMessages({ turns }: { turns: Turn[] }) {
   return (
     <div className="chat-messages">
       {turns.map((turn) => (
         <section key={turn.id} className="chat-turn">
-          {groupActivities(turn.items).map(row => Array.isArray(row)
-            ? <ToolGroup key={row[0].id} items={row} running={turn.status === "inProgress"} />
-            : <Message key={row.id} item={row} />)}
+          {turnMessages(turn)}
           {turn.status === "interrupted" && <p className="chat-event">已中断</p>}
           {turn.status === "failed" && (
             <p className="chat-event" role="alert">
