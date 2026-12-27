@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Box, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronUp, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
 import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
 import { ChatMessages } from "./ChatMessages";
@@ -184,6 +184,8 @@ export function CodexChat({
   const [stream, setStream] = useState<Stream>(empty);
   const [session, setSession] = useState("");
   const [draft, setDraft] = useState(target?.initialDraft ?? "");
+  const editorId = useId();
+  const [composerExpanded, setComposerExpanded] = useState(true);
   const [paths, setPaths] = useState<string[]>([]);
   const [model, setModel] = useState(target?.initialModel ?? "");
   const [loadingModels, setLoadingModels] = useState(false);
@@ -487,15 +489,15 @@ export function CodexChat({
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }
   useLayoutEffect(() => {
-    if (visible && following.current) bottom();
-  }, [stream.turns, visible, prompt]);
-  useLayoutEffect(() => {
     const node = input.current;
-    if (node && visible) {
+    if (node && visible && composerExpanded && !prompt) {
       node.style.height = "auto";
       node.style.height = node.scrollHeight + "px";
     }
-  }, [draft, visible]);
+  }, [draft, visible, composerExpanded, prompt]);
+  useLayoutEffect(() => {
+    if (visible && following.current) bottom();
+  }, [stream.turns, visible, prompt, composerExpanded]);
 
   async function run(work: () => Promise<void>) {
     if (locked.current) return;
@@ -510,6 +512,11 @@ export function CodexChat({
       locked.current = false;
       setBusy(false);
     }
+  }
+  function interrupt() {
+    if (active) void run(async () => {
+      await call({ action: "interrupt", sessionId: session, turnId: active });
+    });
   }
   function changeProvider(next: Provider) {
     if (busy || active || locked.current || provider === next) return;
@@ -594,6 +601,7 @@ export function CodexChat({
     ? (value ? "" : "默认 · ") + claudeModels[value] : value || "默认模型";
   const modelCaption = modelName(model);
   const readOnly = sandbox === "read-only";
+  const toggleLabel = composerExpanded ? "收起辅助输入区" : "展开辅助输入区";
   return (
     <section className="codex-chat" aria-label={name + " 对话"} hidden={!visible}>
       <div
@@ -648,14 +656,7 @@ export function CodexChat({
           </div>
         )}
         {prompt && active && (
-          <button
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                await call({ action: "interrupt", sessionId: session, turnId: active });
-              })
-            }
-          >
+          <button disabled={busy} onClick={interrupt}>
             中断任务
           </button>
         )}
@@ -674,7 +675,7 @@ export function CodexChat({
           />
         )}
         {codex && mcpOpen && session && !prompt && <McpPanel key={session} sessionId={session} call={call} active={!!active || busy} close={() => setMcpOpen(false)} />}
-        <div className="chat-editor">
+        <div id={editorId} className="chat-editor" hidden={!composerExpanded}>
           {!!paths.length && (
             <div className="chat-files">
               {paths.map((path, i) => (
@@ -855,11 +856,7 @@ export function CodexChat({
                 aria-label="中断回复"
                 title="中断回复"
                 disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await call({ action: "interrupt", sessionId: session, turnId: active });
-                  })
-                }
+                onClick={interrupt}
               >
                 <Square size={15} fill="currentColor" />
               </button>
@@ -875,22 +872,41 @@ export function CodexChat({
             )}
           </div>
         </div>
-        <div className="chat-meta">
-          {missing ? (
-            "工作台主机未找到 " + name
-          ) : !codex ? (
-            name +
-            (provider === "dsh"
-              ? " · 只读 · 使用主机配置"
-              : " · 使用主机登录与配置 · 需要交互授权时请使用终端")
-          ) : usage ? (
-            <>
-              用量 {usage.total.totalTokens.toLocaleString()} tok · 上下文{" "}
-              {usage.last.totalTokens.toLocaleString()}
-              {usage.modelContextWindow ? " / " + usage.modelContextWindow.toLocaleString() : ""}
-            </>
-          ) : (
-            "Enter 发送 · Shift+Enter 换行"
+        <div className="chat-compose-bar">
+          {!prompt && (
+            <button type="button" className="chat-compose-toggle" aria-controls={editorId}
+              aria-expanded={composerExpanded} title={toggleLabel} aria-label={toggleLabel}
+              onClick={() => {
+                setMcpOpen(false);
+                setComposerExpanded(expanded => !expanded);
+              }}>
+              <span>辅助输入</span>
+              {!composerExpanded && hasDraft && <small>有草稿</small>}
+              {composerExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            </button>
+          )}
+          <div className="chat-meta">
+            {missing ? (
+              "工作台主机未找到 " + name
+            ) : !codex ? (
+              name +
+              (provider === "dsh"
+                ? " · 只读 · 使用主机配置"
+                : " · 使用主机登录与配置 · 需要交互授权时请使用终端")
+            ) : usage ? (
+              <>
+                用量 {usage.total.totalTokens.toLocaleString()} tok · 上下文{" "}
+                {usage.last.totalTokens.toLocaleString()}
+                {usage.modelContextWindow ? " / " + usage.modelContextWindow.toLocaleString() : ""}
+              </>
+            ) : (
+              "Enter 发送 · Shift+Enter 换行"
+            )}
+          </div>
+          {!composerExpanded && active && !prompt && (
+            <button type="button" className="chat-fold-stop" disabled={busy} onClick={interrupt} aria-label="中断回复">
+              <Square size={13} fill="currentColor" />中断
+            </button>
           )}
         </div>
       </div>
