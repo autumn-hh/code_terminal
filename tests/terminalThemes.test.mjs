@@ -2,11 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   getTerminalChrome,
+  normalizeTerminalFontWeight,
+  defaultTerminalFontFamily,
+  getTerminalFontFamily,
   getXtermTheme,
   getTerminalPalette,
   normalizeTerminalAppearance,
   terminalThemePresets,
 } from "../.test-dist/terminalThemes.js";
+
+test("terminal font choices preserve fallback and validate stored weights", () => {
+  assert.equal(getTerminalFontFamily("  等距字体 SC "), '"等距字体 SC", ' + defaultTerminalFontFamily);
+  for (const name of ["", "a,b", 'font"', "x".repeat(81)]) assert.equal(getTerminalFontFamily(name), defaultTerminalFontFamily);
+  assert.equal(normalizeTerminalFontWeight("600"), 600);
+  for (const value of [null, "", "NaN", "999"]) assert.equal(normalizeTerminalFontWeight(value), 400);
+});
 
 test("new workspaces use daylight and saved dark workspaces stay dark", () => {
   for (const preset of ["daylight", "workbench"]) {

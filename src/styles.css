@@ -1645,6 +1645,57 @@ textarea {
   white-space: nowrap;
 }
 
+.terminal-font-group {
+  grid-column: 1 / -1;
+}
+
+.terminal-font-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+#terminal-weight,
+.terminal-font-control input,
+.terminal-font-control button {
+  min-width: 0;
+  min-height: 34px;
+  color: var(--terminal-fg);
+  background: var(--terminal-bg);
+  border: 1px solid var(--terminal-border);
+  border-radius: var(--ui-radius);
+  font-size: 12px;
+}
+
+.terminal-font-control input {
+  width: 100%;
+  padding: 0 10px;
+}
+
+.terminal-font-control input::placeholder {
+  color: var(--terminal-muted);
+}
+
+.terminal-font-control button {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.terminal-font-control button:hover {
+  color: var(--terminal-accent);
+  background: var(--ui-hover);
+}
+
+@media (pointer: coarse), (max-width: 480px) {
+  .terminal-font-control { grid-template-columns: minmax(0, 1fr) 44px; }
+  #terminal-weight,
+  .terminal-font-control input,
+  .terminal-font-control button { min-height: 44px; font-size: 16px; }
+}
+
 .theme-segments,
 .value-stepper {
   display: flex;
@@ -2208,7 +2259,7 @@ textarea {
     "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace
   );
   font-size: var(--terminal-font-size, 14px);
-  font-weight: 500;
+  font-weight: var(--terminal-font-weight, 500);
   line-height: var(--terminal-dialog-line-height, 20px);
   outline: none;
 }
@@ -2849,7 +2900,7 @@ textarea {
     "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace
   );
   font-size: var(--terminal-font-size, 14px);
-  font-weight: 400;
+  font-weight: var(--terminal-font-weight, 400);
   line-height: var(--terminal-dialog-line-height, 20px);
   white-space: pre-wrap;
 }
@@ -2900,7 +2951,7 @@ textarea {
     "Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace
   );
   font-size: var(--terminal-font-size, 14px);
-  font-weight: 400;
+  font-weight: var(--terminal-font-weight, 400);
   line-height: var(--terminal-dialog-line-height, 20px);
   white-space: pre-wrap;
 }

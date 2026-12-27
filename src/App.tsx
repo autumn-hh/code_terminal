@@ -58,6 +58,10 @@ import {
   clampTerminalLineHeight,
   defaultTerminalAppearance,
   getTerminalChrome,
+  getTerminalFontFamily,
+  terminalFontOptions,
+  terminalFontWeights,
+  normalizeTerminalFontWeight,
   getTerminalPresetAppearance,
   normalizeTerminalAppearance,
   terminalThemePresetOrder,
@@ -84,6 +88,8 @@ const emptyProjectTitle = "未选择项目";
 const appWindowTitle = "Code Terminal";
 const appWindowSubtitle = "AI Workbench";
 const appearanceStorageKey = "opencode-workbench.terminal-appearance";
+const terminalWeightStorageKey = "opencode-workbench.terminal-font-weight";
+const terminalFontStorageKey = "opencode-workbench.terminal-font-family";
 const sidebarLayoutStorageKey = "opencode-workbench.sidebar-layout";
 const mobileChromeStorageKey = "opencode-workbench.mobile-chrome-hidden";
 const defaultSidebarWidth = 292;
@@ -283,6 +289,21 @@ export function App() {
   const [customTerminalAppearance, setCustomTerminalAppearance] = useState<TerminalAppearanceSettings>(() =>
     normalizeTerminalAppearance({ ...readStoredTerminalAppearance(), preset: "custom" }),
   );
+  const [terminalFont, setTerminalFont] = useState(() => {
+    try { return window.localStorage.getItem(terminalFontStorageKey) || ""; }
+    catch { return ""; }
+  });
+  const [terminalWeight, setTerminalWeight] = useState(() => {
+    try { return normalizeTerminalFontWeight(window.localStorage.getItem(terminalWeightStorageKey)); }
+    catch { return 400; }
+  });
+  const [fontInput, setFontInput] = useState(terminalFont);
+  const terminalFontFamily = getTerminalFontFamily(terminalFont);
+  const sessionAppearance = useMemo(() => ({
+    ...terminalAppearance,
+    fontFamily: terminalFontFamily,
+    fontWeight: terminalWeight,
+  }), [terminalAppearance, terminalFontFamily, terminalWeight]);
   const [fontSizeInput, setFontSizeInput] = useState(() => String(terminalAppearance.fontSize));
   const [lineHeightInput, setLineHeightInput] = useState(() => terminalAppearance.lineHeight.toFixed(2));
   const [terminalControlRequest, setTerminalControlRequest] = useState<TerminalPaneControlRequest | null>(null);
@@ -425,15 +446,15 @@ export function App() {
       "--app-soft": chrome.sidebarSoft,
       "--sidebar-width": `${sidebarWidth}px`,
       "--sidebar-background-width": `${sidebarWidth}px`,
-      "--terminal-font-family":
-        '"Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace',
+      "--terminal-font-family": terminalFontFamily,
+      "--terminal-font-weight": terminalWeight,
       "--terminal-font-size": `${terminalAppearance.fontSize}px`,
       "--terminal-line-height": String(terminalAppearance.lineHeight),
       "--terminal-dialog-line-height": `${Math.round(
         terminalAppearance.fontSize * terminalAppearance.lineHeight + 2,
       )}px`,
     } as CSSProperties;
-  }, [sidebarLayout.collapsed, sidebarLayout.width, terminalAppearance]);
+  }, [sidebarLayout.collapsed, sidebarLayout.width, terminalAppearance, terminalFontFamily, terminalWeight]);
 
   function handleWindowDrag(event: React.PointerEvent<HTMLElement>) {
     if (event.button !== 0 || event.detail > 1) return;
@@ -1218,6 +1239,20 @@ export function App() {
     );
   }
 
+  function commitTerminalFont(value: string) {
+    const font = value.trim();
+    if (font && getTerminalFontFamily(font) === getTerminalFontFamily("")) {
+      setFontInput(terminalFont);
+      return;
+    }
+    setFontInput(font);
+    setTerminalFont(font);
+    try {
+      if (font) window.localStorage.setItem(terminalFontStorageKey, font);
+      else window.localStorage.removeItem(terminalFontStorageKey);
+    } catch { /* Keep the font for the current window. */ }
+  }
+
   function changeFontSize(delta: number) {
     updateTerminalAppearance((current) => ({
       ...current,
@@ -1999,7 +2034,7 @@ export function App() {
                 <span>终端预览</span>
                 <span>{terminalAppearance.fontSize}px · {terminalAppearance.lineHeight.toFixed(2)}</span>
               </div>
-              <div className="settings-preview-code">
+              <div className="settings-preview-code" style={{ fontFamily: terminalFontFamily, fontWeight: terminalWeight, fontSize: terminalAppearance.fontSize }}>
                 <div><b>❯</b> echo "Hello, Code Terminal!"</div>
                 <div>Hello, Code Terminal!</div>
                 <div><b>❯</b> <i style={{ backgroundColor: terminalAppearance.cursor }} /></div>
@@ -2042,6 +2077,52 @@ export function App() {
                   {customThemeLabel}
                 </button>
               </div>
+            </div>
+
+            <div className="appearance-group terminal-font-group">
+              <label className="appearance-label" htmlFor="terminal-font">字体</label>
+              <div className="terminal-font-control">
+                <input
+                  id="terminal-font"
+                  list="terminal-font-options"
+                  placeholder="默认字体，可输入本机等宽字体名称"
+                  title="选择或输入已安装的等宽字体，按回车或移开焦点应用"
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={80}
+                  value={fontInput}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setFontInput(value);
+                    if (!value || terminalFontOptions.includes(value)) commitTerminalFont(value);
+                  }}
+                  onBlur={(event) => commitTerminalFont(event.currentTarget.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing) event.currentTarget.blur();
+                  }}
+                />
+                <datalist id="terminal-font-options">
+                  {terminalFontOptions.map(font => <option key={font} value={font} />)}
+                </datalist>
+                <button type="button" title="恢复默认字体" aria-label="恢复默认字体"
+                  onClick={() => commitTerminalFont("")}>
+                  <RotateCcw size={14} />
+                </button>
+              </div>
+            </div>
+
+            <div className="appearance-group">
+              <label className="appearance-label" htmlFor="terminal-weight">字重</label>
+              <select id="terminal-weight" value={terminalWeight} onChange={event => {
+                const weight = normalizeTerminalFontWeight(event.target.value);
+                setTerminalWeight(weight);
+                try { window.localStorage.setItem(terminalWeightStorageKey, String(weight)); }
+                catch { /* Keep the current window's preference. */ }
+              }}>
+                {terminalFontWeights.map(weight => <option key={weight} value={weight}>
+                  {weight}{weight === 400 ? "（默认）" : ""}
+                </option>)}
+              </select>
             </div>
 
             <div className="appearance-group">
@@ -2278,7 +2359,7 @@ export function App() {
             activeProjectId={terminalBinding?.id || null}
             activeProjectName={terminalBinding?.name || null}
             activeProjectPath={terminalBinding?.path || null}
-            appearance={terminalAppearance}
+            appearance={sessionAppearance}
             controlRequest={terminalControlRequest}
             sessionResumeRequest={sessionResumeRequest}
             terminalAttachRequest={terminalAttachRequest}

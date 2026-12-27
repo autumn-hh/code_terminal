@@ -16,7 +16,7 @@ import "@xterm/xterm/css/xterm.css";
 import { formatPastedImagePath, getClipboardImageItem, saveClipboardImage } from "./clipboardImages";
 import { createClientId } from "./ids";
 import { invoke, isTauriRuntime, listen, releaseServerSession } from "./tauriRuntime";
-import { getXtermTheme } from "./terminalThemes";
+import { defaultTerminalFontFamily, getXtermTheme } from "./terminalThemes";
 import type {
   TerminalAppearanceSettings,
   TerminalCommandRequest,
@@ -233,7 +233,7 @@ interface TerminalSessionViewProps {
   attachSessionId?: string;
   initialHistorySessionId?: string;
   onHistorySessionEnd: (tabId: string) => void;
-  appearance: TerminalAppearanceSettings;
+  appearance: TerminalAppearanceSettings & { fontFamily?: string; fontWeight?: number };
   commandRequest?: TerminalCommandRequest | null;
   onError: (message: string) => void;
   onRuntimeChange: (tabId: string, runtime: TerminalSessionRuntime) => void;
@@ -3052,7 +3052,8 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
         cursorInactiveStyle: "none",
         cursorStyle: "bar",
         cursorWidth: 2,
-        fontFamily: '"Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace',
+        fontWeight: appearance.fontWeight ?? 400,
+        fontFamily: appearance.fontFamily || defaultTerminalFontFamily,
         fontSize: appearance.fontSize,
         lineHeight: appearance.lineHeight,
         minimumContrastRatio: 4.5,
@@ -3295,6 +3296,8 @@ export const TerminalSessionView = forwardRef<TerminalSessionHandle, TerminalSes
       if (!terminal) return;
 
       terminal.options.theme = getXtermTheme(appearance);
+      terminal.options.fontWeight = appearance.fontWeight ?? 400;
+      terminal.options.fontFamily = appearance.fontFamily || defaultTerminalFontFamily;
       terminal.options.fontSize = appearance.fontSize;
       terminal.options.lineHeight = appearance.lineHeight;
       if (terminal.rows > 0) {

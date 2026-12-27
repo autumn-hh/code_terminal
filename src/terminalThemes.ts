@@ -4,6 +4,28 @@ import type {
   TerminalThemePreset,
 } from "./types";
 
+export const defaultTerminalFontFamily =
+  '"Cascadia Mono", "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace';
+
+export const terminalFontWeights = [300, 400, 500, 600, 700];
+
+export function normalizeTerminalFontWeight(value: string | null) {
+  const weight = Number(value);
+  return terminalFontWeights.includes(weight) ? weight : 400;
+}
+
+export const terminalFontOptions = [
+  "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas",
+  "Fira Code", "Source Code Pro", "Menlo", "Monaco", "Courier New", "Sarasa Mono SC",
+];
+
+export function getTerminalFontFamily(name: string) {
+  const font = name.trim();
+  return font && /^[\p{L}\p{N} ._+-]{1,80}$/u.test(font)
+    ? `"${font}", ${defaultTerminalFontFamily}`
+    : defaultTerminalFontFamily;
+}
+
 interface TerminalThemePalette {
   label: string;
   background: string;
