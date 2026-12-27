@@ -63,10 +63,37 @@ export const terminalThemePresetOrder: BuiltInTerminalThemePreset[] = [
   "rose",
   "amber",
   "classic",
+  "christmas",
 ];
 const fallbackTerminalPreset: BuiltInTerminalThemePreset = "workbench";
 
 export const terminalThemePresets: Record<BuiltInTerminalThemePreset, TerminalThemePalette> = {
+  christmas: {
+    label: "圣诞夜",
+    background: "#091f20",
+    foreground: "#fff4db",
+    cursor: "#ffd479",
+    selectionBackground: "#355651",
+    panel: "#10302d",
+    border: "#31534b",
+    muted: "#acc7bd",
+    black: "#324744",
+    red: "#ff8088",
+    green: "#75d9a2",
+    yellow: "#ffd479",
+    blue: "#8bbff5",
+    magenta: "#efa2cd",
+    cyan: "#83dfdc",
+    white: "#efe8d7",
+    brightBlack: "#8ba89e",
+    brightRed: "#ffa3a8",
+    brightGreen: "#a6f2bd",
+    brightYellow: "#ffe8ac",
+    brightBlue: "#b6ddff",
+    brightMagenta: "#ffd0e5",
+    brightCyan: "#bcf8ee",
+    brightWhite: "#ffffff",
+  },
   workbench: {
     label: "深色",
     background: "#191a1d",

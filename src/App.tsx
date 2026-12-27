@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import {
   Ban,
   ChevronLeft,
@@ -87,7 +88,9 @@ const emptyState: WorkbenchState = {
 const emptyProjectTitle = "未选择项目";
 const appWindowTitle = "Code Terminal";
 const appWindowSubtitle = "AI Workbench";
-const appearanceStorageKey = "opencode-workbench.terminal-appearance";
+const christmasEdition = import.meta.env.VITE_EDITION === "christmas";
+const appearanceStorageKey = "opencode-workbench.terminal-appearance" + (christmasEdition ? ".christmas" : "");
+const availablePresets = terminalThemePresetOrder.filter(preset => christmasEdition || preset !== "christmas");
 const terminalWeightStorageKey = "opencode-workbench.terminal-font-weight";
 const terminalFontStorageKey = "opencode-workbench.terminal-font-family";
 const sidebarLayoutStorageKey = "opencode-workbench.sidebar-layout";
@@ -119,16 +122,17 @@ function normalizeSidebarLayout(value?: Partial<SidebarLayoutSettings> | null): 
   };
 }
 
-function readStoredTerminalAppearance(): TerminalAppearanceSettings {
+function readStoredTerminalAppearance(key = appearanceStorageKey): TerminalAppearanceSettings {
+  const fallback = christmasEdition ? getTerminalPresetAppearance("christmas") : defaultTerminalAppearance;
   try {
-    const raw = window.localStorage.getItem(appearanceStorageKey);
-    if (!raw) return normalizeTerminalAppearance();
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
 
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return normalizeTerminalAppearance();
+    if (!parsed || typeof parsed !== "object") return fallback;
     return normalizeTerminalAppearance(parsed as Partial<TerminalAppearanceSettings>);
   } catch {
-    return normalizeTerminalAppearance();
+    return fallback;
   }
 }
 
@@ -287,7 +291,7 @@ export function App() {
   const [sidebarLayout, setSidebarLayout] = useState<SidebarLayoutSettings>(readStoredSidebarLayout);
   const [isSidebarResizing, setIsSidebarResizing] = useState(false);
   const [customTerminalAppearance, setCustomTerminalAppearance] = useState<TerminalAppearanceSettings>(() =>
-    normalizeTerminalAppearance({ ...readStoredTerminalAppearance(), preset: "custom" }),
+    normalizeTerminalAppearance({ ...readStoredTerminalAppearance(christmasEdition ? appearanceStorageKey + ".custom" : appearanceStorageKey), preset: "custom" }),
   );
   const [terminalFont, setTerminalFont] = useState(() => {
     try { return window.localStorage.getItem(terminalFontStorageKey) || ""; }
@@ -492,6 +496,8 @@ export function App() {
       });
     }
     setState(nextState);
+    // The seasonal executable shares projects, but keeps its palette local.
+    if (christmasEdition) return nextState;
     if (loaded.terminalAppearance) {
       setTerminalAppearance(normalizeTerminalAppearance(loaded.terminalAppearance));
     }
@@ -1312,6 +1318,12 @@ export function App() {
         setCustomTerminalAppearance(nextAppearance);
       }
       cacheTerminalAppearance(nextAppearance);
+      if (christmasEdition) {
+        if (nextAppearance.preset === "custom") {
+          window.localStorage.setItem(appearanceStorageKey + ".custom", JSON.stringify(nextAppearance));
+        }
+        return nextAppearance;
+      }
       void invoke<WorkbenchState>("set_terminal_appearance", { appearance: nextAppearance }).catch((err) =>
         setError(String(err)),
       );
@@ -1416,6 +1428,7 @@ export function App() {
         isMacNativeChrome ? "mac-native-chrome" : ""
       }`}
       style={terminalChromeVars}
+      data-theme={terminalAppearance.preset}
     >
       {mobileProjectsOpen && (
         <button
@@ -2043,7 +2056,7 @@ export function App() {
             <div className="appearance-group theme-group">
               <span className="appearance-label">主题</span>
               <div className="theme-segments">
-                {terminalThemePresetOrder.map((preset) => {
+                {availablePresets.map((preset) => {
                   const palette = terminalThemePresets[preset];
                   return (
                     <button

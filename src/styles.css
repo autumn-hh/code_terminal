@@ -137,6 +137,33 @@ textarea {
   border-radius: 7px;
 }
 
+.shell[data-theme="christmas"] .window-chrome {
+  background: linear-gradient(110deg, #174237, #10302d 52%, #46252b);
+  border-bottom-color: #967947;
+}
+
+.shell[data-theme="christmas"] .window-chrome::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 6px;
+  pointer-events: none;
+  background:
+    radial-gradient(circle at 12px 1px, #ff7880 2px, #fa435740 3px, transparent 6px),
+    radial-gradient(circle at 44px 1px, #ffdd89 2px, #ffc45440 3px, transparent 6px),
+    radial-gradient(circle at 76px 1px, #95efbd 2px, #46dd8840 3px, transparent 6px);
+  background-size: 96px 6px;
+}
+
+.shell[data-theme="christmas"] :is(.window-brand-mark, .brand-mark) {
+  background: #a52d42 url("./christmas-tree.svg") center / 90% no-repeat;
+  box-shadow: inset 0 0 0 1px #ffda9055;
+}
+
+.shell[data-theme="christmas"] :is(.window-brand-mark, .brand-mark) svg {
+  display: none;
+}
+
 .window-title-copy {
   display: grid;
   min-width: 0;

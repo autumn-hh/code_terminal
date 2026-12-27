@@ -35,6 +35,7 @@ export interface CodexSessionSummary {
 }
 
 export type BuiltInTerminalThemePreset =
+  | "christmas"
   | "workbench"
   | "daylight"
   | "midnight"

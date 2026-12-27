@@ -18,6 +18,20 @@ test("terminal font choices preserve fallback and validate stored weights", () =
   for (const value of [null, "", "NaN", "999"]) assert.equal(normalizeTerminalFontWeight(value), 400);
 });
 
+test("Christmas chrome and ANSI colors stay in sync after restoring settings", () => {
+  const saved = normalizeTerminalAppearance({ preset: "christmas", fontSize: 17, lineHeight: 1.5 });
+  const restored = normalizeTerminalAppearance(JSON.parse(JSON.stringify(saved)));
+  assert.equal(restored.preset, "christmas");
+  assert.equal(restored.fontSize, 17);
+  assert.equal(restored.lineHeight, 1.5);
+  const terminal = getXtermTheme(restored);
+  const chrome = getTerminalChrome(restored);
+  assert.equal(chrome.background, terminal.background);
+  assert.equal(chrome.accent, terminal.cursor);
+  assert.equal(terminal.red, "#ff8088");
+  assert.equal(terminal.green, "#75d9a2");
+});
+
 test("new workspaces use daylight and saved dark workspaces stay dark", () => {
   for (const preset of ["daylight", "workbench"]) {
     const appearance = normalizeTerminalAppearance(preset === "daylight" ? undefined : { preset });
