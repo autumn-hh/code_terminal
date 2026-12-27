@@ -2,6 +2,33 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeTurn, receive } from "../.test-dist/chatStream.js";
 import { observeTurn } from "../.test-dist/chatPanes.js";
+import { groupActivities, searchActivities } from "../.test-dist/chatActivities.js";
+
+test("streamed tools stay together without swallowing visible replies or reasoning", () => {
+  const cmd = {id:"1", type:"commandExecution"};
+  const tool = {id:"2", type:"mcpToolCall"};
+  const reply = {id:"3", type:"agentMessage", text:"进度"};
+  const thought = {id:"4", type:"reasoning", summary:["分析"]};
+  const file = {id:"5", type:"fileChange"};
+  const items = [cmd, {id:"6", type:"reasoning", summary:[]}, tool, reply, thought, file];
+  assert.deepEqual(groupActivities([cmd]), [[cmd]]);
+  assert.deepEqual(groupActivities(items), [[cmd,tool], reply, thought, [file]]);
+  assert.equal(items.length, 6);
+});
+
+test("tool search includes full commands, outputs, arguments, errors and changes", () => {
+  const cmd = {command:"pwsh Get-Content", aggregatedOutput:"BUILD SUCCESS", exitCode:0};
+  const mcp = {server:"project-context", tool:"project_open", arguments:{root:"repo"}, result:{content:[{text:"索引完成"}]}};
+  const file = {changes:[{path:"src/app.ts", diff:"+ added"}]};
+  const err = {status:"failed", error:{message:"timeout"}};
+  const items = [cmd,mcp,file,err];
+  for (const [item, queries] of [[cmd,[" GET-content ","success","退出码 0"]],
+    [mcp,["context","PROJECT_OPEN","repo","索引"]], [file,["APP.ts","+ added"]], [err,["失败","timeout"]]]) {
+    for (const q of queries) assert.deepEqual(searchActivities(items,q), [item]);
+  }
+  assert.equal(searchActivities(items,"  "),items);
+  assert.deepEqual(searchActivities(items,"missing"),[]);
+});
 
 test("task clock ignores history and preserves timing across progress, completion and reconnects", () => {
   const task = {sessionId: "s", turnId: "t", state: "inProgress"};

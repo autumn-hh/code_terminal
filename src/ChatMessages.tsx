@@ -1,41 +1,12 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, Check, ChevronRight, Copy, FileCode, ListChecks, Terminal, Wrench, X } from "lucide-react";
+import { Brain, Check, ChevronRight, Copy, FileCode, ListChecks, Search, Terminal, Wrench, X } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { copyTerminalText } from "./terminalClipboard";
+import { groupActivities, partsText, searchActivities, statusText, toolOutput, type Change, type Item, type Turn } from "./chatActivities";
 import "./chatMessages.css";
-
-// Only fields displayed by the client. New app-server item types are ignored.
-type TextPart = { type: string; text?: string; path?: string; name?: string };
-type Change = { path: string; diff: string; kind: { type: string; move_path?: string | null } };
-type Item = {
-  id: string;
-  type: string;
-  status?: string;
-  text?: string;
-  content?: TextPart[] | string[];
-  summary?: string[];
-  command?: string;
-  aggregatedOutput?: string | null;
-  exitCode?: number | null;
-  changes?: Change[];
-  server?: string;
-  tool?: string;
-  name?: string;
-  arguments?: unknown;
-  result?: { content?: TextPart[]; structuredContent?: unknown } | null;
-  error?: { message?: string } | null;
-  contentItems?: TextPart[] | null;
-  output?: string | TextPart[];
-  query?: string;
-  review?: string;
-  durationMs?: number | null;
-  completedAtMs?: number | null;
-};
-
-type Turn = { id: string; items: Item[]; status: string; error?: { message?: string } | null };
 
 function CopyButton({ text, label }: { text: () => string; label: string }) {
   const [state, setState] = useState<"ready" | "done" | "failed">("ready");
@@ -135,20 +106,6 @@ export const MessageBody = memo(function MessageBody({ text }: { text: string })
   );
 });
 
-function partsText(parts?: TextPart[] | string[] | null) {
-  return (
-    parts
-      ?.map((part) => {
-        if (typeof part === "string") return part;
-        if (typeof part?.text === "string") return part.text;
-        if (part?.name || part?.path) return part.name || part.path;
-        return /audio/i.test(part?.type) ? "〔音频〕" : /image/i.test(part?.type) ? "〔图片〕" : "";
-      })
-      .filter(Boolean)
-      .join("\n") ?? ""
-  );
-}
-
 function FileDiff({ change }: { change: Change }) {
   const kind = change.kind?.type;
   const label = kind === "add" ? "新增" : kind === "delete" ? "删除" : "修改";
@@ -172,14 +129,6 @@ function FileDiff({ change }: { change: Change }) {
     </section>
   );
 }
-
-const statusText: Record<string, string> = {
-  inProgress: "执行中",
-  completed: "完成",
-  failed: "失败",
-  declined: "已拒绝",
-  interrupted: "已中断",
-};
 
 function Activity({
   item,
@@ -208,20 +157,10 @@ function Activity({
 }
 
 function ToolResult({ item }: { item: Item }) {
-  const result =
-    typeof item.output === "string"
-      ? item.output
-      : partsText(item.output ?? item.contentItems ?? item.result?.content);
   return (
     <>
       {item.arguments != null && <pre>{JSON.stringify(item.arguments, null, 2)}</pre>}
-      <pre>
-        {item.error?.message ||
-          result ||
-          JSON.stringify(item.result?.structuredContent, null, 2) ||
-          item.tool ||
-          item.name}
-      </pre>
+      <pre>{toolOutput(item)}</pre>
     </>
   );
 }
@@ -304,14 +243,45 @@ const Message = memo(function Message({ item }: { item: Item }) {
   }
 });
 
+function ToolGroup({ items, running }: { items: Item[]; running: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const results = open ? searchActivities(items, query) : [];
+  const failed = items.filter(item => item.status === "failed" || (item.exitCode != null && item.exitCode !== 0)).length;
+  const active = running && items.some(item => item.status === "inProgress");
+  return (
+    <details className="chat-activity chat-tool-group" onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary>
+        <ListChecks size={15} />
+        <span>执行记录 · {items.length} 条</span>
+        {active && <small>执行中</small>}
+        {failed > 0 && <small data-status="failed">失败 {failed}</small>}
+        <ChevronRight size={14} />
+      </summary>
+      {open && <div className="chat-tool-body">
+        <label className="chat-tool-search">
+          <Search size={14} />
+          <input type="search" aria-label="搜索本组执行记录" placeholder="搜索命令、工具、文件或输出"
+            value={query} onChange={event => setQuery(event.target.value)} />
+          <small aria-live="polite">{results.length} / {items.length}</small>
+        </label>
+        <div className="chat-tool-results">
+          {results.map(item => <Message key={item.id} item={item} />)}
+          {!results.length && <p className="chat-event">本组没有匹配的记录</p>}
+        </div>
+      </div>}
+    </details>
+  );
+}
+
 export function ChatMessages({ turns }: { turns: Turn[] }) {
   return (
     <div className="chat-messages">
       {turns.map((turn) => (
         <section key={turn.id} className="chat-turn">
-          {turn.items.map((item) => (
-            <Message key={item.id} item={item} />
-          ))}
+          {groupActivities(turn.items).map(row => Array.isArray(row)
+            ? <ToolGroup key={row[0].id} items={row} running={turn.status === "inProgress"} />
+            : <Message key={row.id} item={row} />)}
           {turn.status === "interrupted" && <p className="chat-event">已中断</p>}
           {turn.status === "failed" && (
             <p className="chat-event" role="alert">
