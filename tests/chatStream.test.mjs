@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeTurn, receive } from "../.test-dist/chatStream.js";
+import { mergeTurn, receive, restoreUsage } from "../.test-dist/chatStream.js";
 import { observeTurn } from "../.test-dist/chatPanes.js";
 import { groupActivities, searchActivities } from "../.test-dist/chatActivities.js";
 
@@ -684,6 +684,19 @@ test("approvals are scoped, deduplicated and cleared by resolution or interrupti
     ["b"],
   );
   assert.deepEqual(mergeTurn(next, { ...turn, status: "interrupted" }).pending, []);
+});
+
+test("token snapshots take precedence and missing updates never lose or mix thread counts", () => {
+  const usage = { total: { totalTokens: 154052024 }, last: { totalTokens: 74608 }, modelContextWindow: 475000 };
+  const state = {...initial, usage};
+  const next = {...usage, last: {totalTokens: 1200}};
+  assert.equal(restoreUsage(state, "thread", next), next);
+  assert.equal(restoreUsage(state, "thread"), usage);
+  assert.equal(restoreUsage(state, "other"), undefined);
+  assert.deepEqual(restoreUsage(initial, "thread", null, JSON.stringify(usage)), usage);
+  for (const bad of ["{", "{}", "null"]) assert.equal(restoreUsage(initial, "thread", undefined, bad), undefined);
+  assert.equal(receive(state, event("thread/tokenUsage/updated", {tokenUsage: null})), state);
+  assert.equal(receive(state, event("thread/tokenUsage/updated", {tokenUsage: next})).usage, next);
 });
 
 test("only reasoning summaries are rendered and tool output and usage remain separate", () => {

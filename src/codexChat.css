@@ -157,6 +157,7 @@
 .chat-meta, .chat-progress { color: var(--terminal-muted); font-size: 12px; text-align: center; overflow-wrap: anywhere; line-height: 1.5; }
 .chat-compose-bar {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
@@ -197,6 +198,8 @@
   .chat-tools .chat-provider, .chat-tools .chat-permission { width: 32px; }
   .chat-tools .chat-effort { max-width: 26%; }
 }
-.touch-keyboard-open .chat-meta { display: none; }
+.chat-bottom .chat-editor { flex-shrink: 1; min-height: 0; }
+.chat-meta[data-usage] { font-variant-numeric: tabular-nums; }
+.touch-keyboard-open .chat-meta:not([data-usage]) { display: none; }
 .touch-keyboard-open .chat-bottom { max-height: 80%; }
 .touch-keyboard-open .chat-editor { max-height: 36vh; }

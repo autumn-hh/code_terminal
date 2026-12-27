@@ -6,7 +6,7 @@ use super::codex_sessions::{
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
     process::Stdio,
     sync::{mpsc, Arc, Mutex, OnceLock},
@@ -47,6 +47,7 @@ struct Stream {
     approvals: HashMap<Value, Value>,
     mcp_errors: HashMap<String, String>,
     active_turn: Option<String>,
+    token_usage: Option<Value>,
     last_finished: Option<Instant>,
     disconnected: bool,
 }
@@ -63,6 +64,12 @@ impl Stream {
     fn push(&mut self, message: Value, size: usize) {
         let params = &message["params"];
         match message["method"].as_str().unwrap_or_default() {
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                if usage["total"]["totalTokens"].is_u64() && usage["last"]["totalTokens"].is_u64() {
+                    self.token_usage = Some(usage.clone());
+                }
+            }
             "turn/started" => self.active_turn = params["turn"]["id"].as_str().map(str::to_owned),
             "turn/completed" => {
                 self.active_turn = None;
@@ -81,6 +88,15 @@ impl Stream {
         self.bytes += size;
         while self.events.len() > MAX_EVENTS || self.bytes > MAX_BYTES {
             self.bytes -= self.events.pop_front().unwrap().0;
+        }
+    }
+
+    fn snapshot_into(&self, result: &mut Value) {
+        result["cursor"] = json!(self.cursor);
+        result["pending"] = json!(self.approvals.values().collect::<Vec<_>>());
+        result["activeTurnId"] = json!(self.active_turn);
+        if let Some(usage) = &self.token_usage {
+            result["tokenUsage"] = usage.clone();
         }
     }
 
@@ -339,6 +355,42 @@ fn validate_response(pending: &Value, result: &Value) -> Response {
     }
 }
 
+// Older app-server versions do not replay usage when a thread resumes.
+// Only inspect the validated thread's local rollout, never a client-supplied path.
+fn rollout_usage(thread: &Value, id: &str) -> Option<Value> {
+    let home = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|p| p.join(".codex")))?;
+    let root = home.join("sessions").canonicalize().ok()?;
+    let path = Path::new(thread["path"].as_str()?).canonicalize().ok()?;
+    let name = path.file_name()?.to_str()?;
+    if !path.starts_with(root) || !name.starts_with("rollout-") || !name.ends_with(&format!("-{id}.jsonl")) {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(2 * 1024 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    file.take(len - start).read_to_end(&mut tail).ok()?;
+    latest_usage(&tail)
+}
+
+fn latest_usage(tail: &[u8]) -> Option<Value> {
+    tail.rsplit(|b| *b == b'\n').find_map(|line| {
+        let line = std::str::from_utf8(line).ok()?;
+        if !line.contains("token_count") { return None; }
+        let event: Value = serde_json::from_str(line).ok()?;
+        let payload = &event["payload"];
+        if event["type"] != "event_msg" || payload["type"] != "token_count" { return None; }
+        let info = &payload["info"];
+        Some(json!({
+            "total": {"totalTokens": info["total_token_usage"]["total_tokens"].as_u64()?},
+            "last": {"totalTokens": info["last_token_usage"]["total_tokens"].as_u64()?},
+            "modelContextWindow": info["model_context_window"].as_u64(),
+        }))
+    })
+}
+
 fn validate_thread(thread: &Value, cwd: &str, expected: Option<&str>) -> Result<String, String> {
     let id = thread["id"]
         .as_str()
@@ -451,7 +503,15 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
             chat.call("thread/start", params)?
         };
         let id = validate_thread(&response["thread"], cwd, resume)?;
-        let _ = chat.thread_id.set(id);
+        let _ = chat.thread_id.set(id.clone());
+        if resume.is_some() && response["tokenUsage"].is_null() {
+            if let Some(usage) = rollout_usage(&response["thread"], &id) {
+                response["tokenUsage"] = usage;
+            }
+        }
+        if response["tokenUsage"].is_object() {
+            chat.stream.lock().unwrap().token_usage.get_or_insert_with(|| response["tokenUsage"].clone());
+        }
         let _ = chat
             .settings
             .set(json!({"model":response["model"],"sandbox":response["sandbox"],
@@ -547,23 +607,16 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Resp
     match action {
         "snapshot" => {
             let mut result = chat.settings.get().cloned().unwrap_or_else(|| json!({}));
-            let (cursor, active, pending) = {
+            {
                 let stream = chat.stream.lock().unwrap();
                 if stream.disconnected {
                     return Err("Codex 服务已断开，请重新打开会话".into());
                 }
-                (
-                    stream.cursor,
-                    stream.active_turn.clone(),
-                    stream.approvals.values().cloned().collect::<Vec<_>>(),
-                )
-            };
+                stream.snapshot_into(&mut result);
+            }
             let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
             result["thread"] = read["thread"].clone();
             result["sessionId"] = json!(key);
-            result["cursor"] = json!(cursor);
-            result["pending"] = json!(pending);
-            result["activeTurnId"] = json!(active);
             Ok(result)
         }
         "poll" => chat
@@ -663,6 +716,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rollout_uses_last_valid_count_and_ignores_partial_lines() {
+        let tail = br#"truncated
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":45},"last_token_usage":{"total_tokens":30}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":80},"last_token_usage":{"total_tokens":20},"model_context_window":100}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+{"type":"token_count"#;
+        assert_eq!(latest_usage(tail), Some(json!({"total":{"totalTokens":80},"last":{"totalTokens":20},"modelContextWindow":100})));
+        assert!(latest_usage(b"unrelated").is_none());
+    }
+
+    #[test]
     fn idle_expiry_waits_for_background_turns_and_approvals() {
         let old = Instant::now() - IDLE;
         let mut stream = Stream::default();
@@ -682,6 +746,26 @@ mod tests {
         stream.push(json!({"method":"serverRequest/resolved","params":{"requestId":1}}), 1);
         assert!(stream.approvals.is_empty());
         assert!(!stream.expired(old));
+    }
+
+    #[test]
+    fn snapshot_retains_latest_usage_after_replay_gap() {
+        let mut stream = Stream::default();
+        let mut snapshot = json!({});
+        stream.snapshot_into(&mut snapshot);
+        assert!(snapshot.get("tokenUsage").is_none());
+        for total in [100, 230] {
+            let usage = json!({"total":{"totalTokens":total},"last":{"totalTokens":42},"modelContextWindow":475000});
+            stream.push(json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":usage}}), 100);
+        }
+        stream.push(json!({"method":"thread/tokenUsage/updated","params":{}}), 1);
+        stream.push(json!({"method":"turn/completed"}), MAX_BYTES);
+        assert_eq!(stream.poll(0).unwrap()["gap"], true);
+        stream.snapshot_into(&mut snapshot);
+        assert_eq!(snapshot["cursor"], 4);
+        assert_eq!(snapshot["tokenUsage"]["total"]["totalTokens"], 230);
+        assert_eq!(snapshot["tokenUsage"]["last"]["totalTokens"], 42);
+        assert_eq!(snapshot["tokenUsage"]["modelContextWindow"], 475000);
     }
 
     #[test]

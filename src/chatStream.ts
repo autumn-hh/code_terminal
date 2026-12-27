@@ -35,6 +35,22 @@ type Usage = {
   last: { totalTokens: number };
   modelContextWindow: number | null;
 };
+
+function validUsage(value?: Usage | null): value is Usage {
+  return !!value && Number.isSafeInteger(value.total?.totalTokens) && value.total.totalTokens >= 0 &&
+    Number.isSafeInteger(value.last?.totalTokens) && value.last.totalTokens >= 0 &&
+    (value.modelContextWindow == null || Number.isSafeInteger(value.modelContextWindow));
+}
+
+export function restoreUsage(previous: Stream, threadId: string, snapshot?: Usage, cached?: string) {
+  if (validUsage(snapshot)) return snapshot;
+  if (previous.threadId === threadId && previous.usage) return previous.usage;
+  if (!cached) return undefined;
+  try {
+    const value = JSON.parse(cached);
+    return validUsage(value) ? value : undefined;
+  } catch { return undefined; }
+}
 export type ChatEvent = {
   method: string;
   id?: Prompt["id"];
@@ -90,7 +106,7 @@ export function receive(state: Stream, event: ChatEvent): Stream {
   }
   if (method === "serverRequest/resolved")
     return { ...state, pending: state.pending.filter((q) => q.id !== p.requestId) };
-  if (method === "thread/tokenUsage/updated") return { ...state, usage: p.tokenUsage };
+  if (method === "thread/tokenUsage/updated") return validUsage(p.tokenUsage) ? { ...state, usage: p.tokenUsage } : state;
   if (method === "error") return { ...state, warning: p.error?.message };
   if ((method === "turn/started" || method === "turn/completed") && p.turn) return mergeTurn(state, p.turn);
   if (!p.turnId || !method.startsWith("item/")) return state;

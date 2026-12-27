@@ -4,7 +4,7 @@ import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
 import { ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
-import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream";
+import { mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
 import { paneKey, panes, type Pane } from "./chatPanes";
 import type { Project } from "./types";
 import { ChatPicker } from "./ChatPicker";
@@ -75,6 +75,7 @@ function cachedClaudeLabels(base: string): Record<string, string> {
 }
 
 type Snapshot = {
+  tokenUsage?: Stream["usage"];
   permissionMode?: string;
   approvalPolicy?: string | object;
   effort?: string;
@@ -182,6 +183,15 @@ export function CodexChat({
   const key = codex ? base : base + "." + provider;
   const [effort, setEffort] = useState(() => preference(key + ".effort"));
   const [stream, setStream] = useState<Stream>(empty);
+  const usagePrefix = catalog + ".codex.usage.";
+  useEffect(() => {
+    const usage = stream.usage;
+    if (!codex || !stream.threadId || !usage) return;
+    preference(usagePrefix + stream.threadId, JSON.stringify({
+      total: { totalTokens: usage.total.totalTokens }, last: { totalTokens: usage.last.totalTokens },
+      modelContextWindow: usage.modelContextWindow,
+    }));
+  }, [codex, usagePrefix, stream.threadId, stream.usage]);
   const [session, setSession] = useState("");
   const [draft, setDraft] = useState(target?.initialDraft ?? "");
   const editorId = useId();
@@ -308,12 +318,14 @@ export function CodexChat({
       // Some WebViews disable persistent storage.
     }
     setSession(sessionId);
-    setStream({
+    const cachedUsage = codex ? preference(usagePrefix + thread.id) : undefined;
+    setStream(previous => ({
       threadId: thread.id,
       turns: thread.turns ?? [],
       pending: data.pending ?? [],
       active: data.activeTurnId,
-    });
+      usage: codex ? restoreUsage(previous, thread.id, data.tokenUsage, cachedUsage) : undefined,
+    }));
     if (codex || data.thread.turns?.length) setModel(data.model);
     setSandbox(mode);
     setOffline("");
@@ -885,7 +897,7 @@ export function CodexChat({
               {composerExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
             </button>
           )}
-          <div className="chat-meta">
+          <div className="chat-meta" data-usage={codex && !missing ? "true" : undefined}>
             {missing ? (
               "工作台主机未找到 " + name
             ) : !codex ? (
@@ -900,7 +912,7 @@ export function CodexChat({
                 {usage.modelContextWindow ? " / " + usage.modelContextWindow.toLocaleString() : ""}
               </>
             ) : (
-              "Enter 发送 · Shift+Enter 换行"
+              <span title="等待 Codex 返回用量。Enter 发送，Shift+Enter 换行">用量 — tok · 上下文 — / —</span>
             )}
           </div>
           {!composerExpanded && active && !prompt && (
