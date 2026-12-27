@@ -802,86 +802,87 @@ export function CodexChat({
                 preference(key + ".effort", value);
               }}
             />
-            <span className="chat-spacer" aria-hidden="true" />
-            {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline} onClick={() => {
-              void run(async () => {
-                if (!session) adopt(await call<Snapshot>({ action: "open", sandbox, model: model || undefined }));
-                setMcpOpen(!mcpOpen);
-              });
-            }}>MCP</button>}
-            {codex && (
-              <ChatPicker
-                kind="permission"
-                label="对话权限"
-                value={sandbox}
-                caption={session ? effective.split(" · ")[0] : sandbox === "inherit" ? "跟随本机" : sandbox === "danger-full-access" ? "完全访问" : readOnly ? "只读" : "工作区写入"}
-                icon={readOnly ? <Shield size={16} /> : <ShieldCheck size={16} />}
-                disabled={!!active || !!prompt || busy || !!offline}
-                hint={session ? effective + "，切换会重新连接当前会话" : "选择权限，当前项目自动记忆"}
-                choices={[
-                  ...(desktop ? [
-                    { value: "inherit", label: "跟随本机", detail: "使用 Codex 本机配置", icon: <Shield size={16} /> },
-                  ] : []),
-                  { value: "danger-full-access", label: "完全访问 · YOLO", detail: "允许在工作台主机上免审批执行命令", icon: <Zap size={16} /> },
-                  {
-                    value: "workspace-write",
-                    label: "工作区写入",
-                    icon: <ShieldCheck size={16} />,
-                    detail: "允许修改当前工作区文件",
-                  },
-                  {
-                    value: "read-only",
-                    label: "只读",
-                    icon: <Shield size={16} />,
-                    detail: "仅查看文件，限制写入",
-                  },
-                ]}
-                onChange={changePermission}
-              />
-            )}
-            {gemini && (
-              <ChatPicker
-                kind="permission"
-                label="Gemini 权限"
-                value={approvalMode}
-                caption={geminiPermissions.find((item) => item.value === approvalMode)!.label}
-                icon={<ShieldCheck size={16} />}
-                disabled={!!active || busy || !!offline}
-                choices={geminiPermissions}
-                onChange={setApprovalMode}
-              />
-            )}
-            {active && codex && (
-              <button
-                type="button"
-                disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
-                title="强制插入当前任务（Enter）"
-                aria-label="强制插入消息"
-                onClick={send}
-              >
-                <Zap size={16} /> 插入
-              </button>
-            )}
-            {active ? (
-              <button
-                className="chat-primary"
-                aria-label="中断回复"
-                title="中断回复"
-                disabled={busy}
-                onClick={interrupt}
-              >
-                <Square size={15} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                className="chat-primary"
-                disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
-                onClick={send}
-                aria-label="发送"
-              >
-                <ArrowUp size={19} />
-              </button>
-            )}
+            <div className="chat-actions">
+              {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline} onClick={() => {
+                void run(async () => {
+                  if (!session) adopt(await call<Snapshot>({ action: "open", sandbox, model: model || undefined }));
+                  setMcpOpen(!mcpOpen);
+                });
+              }}>MCP</button>}
+              {codex && (
+                <ChatPicker
+                  kind="permission"
+                  label="对话权限"
+                  value={sandbox}
+                  caption={session ? effective.split(" · ")[0] : sandbox === "inherit" ? "跟随本机" : sandbox === "danger-full-access" ? "完全访问" : readOnly ? "只读" : "工作区写入"}
+                  icon={readOnly ? <Shield size={16} /> : <ShieldCheck size={16} />}
+                  disabled={!!active || !!prompt || busy || !!offline}
+                  hint={session ? effective + "，切换会重新连接当前会话" : "选择权限，当前项目自动记忆"}
+                  choices={[
+                    ...(desktop ? [
+                      { value: "inherit", label: "跟随本机", detail: "使用 Codex 本机配置", icon: <Shield size={16} /> },
+                    ] : []),
+                    { value: "danger-full-access", label: "完全访问 · YOLO", detail: "允许在工作台主机上免审批执行命令", icon: <Zap size={16} /> },
+                    {
+                      value: "workspace-write",
+                      label: "工作区写入",
+                      icon: <ShieldCheck size={16} />,
+                      detail: "允许修改当前工作区文件",
+                    },
+                    {
+                      value: "read-only",
+                      label: "只读",
+                      icon: <Shield size={16} />,
+                      detail: "仅查看文件，限制写入",
+                    },
+                  ]}
+                  onChange={changePermission}
+                />
+              )}
+              {gemini && (
+                <ChatPicker
+                  kind="permission"
+                  label="Gemini 权限"
+                  value={approvalMode}
+                  caption={geminiPermissions.find((item) => item.value === approvalMode)!.label}
+                  icon={<ShieldCheck size={16} />}
+                  disabled={!!active || busy || !!offline}
+                  choices={geminiPermissions}
+                  onChange={setApprovalMode}
+                />
+              )}
+              {active && codex && (
+                <button
+                  type="button"
+                  disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
+                  title="强制插入当前任务（Enter）"
+                  aria-label="强制插入消息"
+                  onClick={send}
+                >
+                  <Zap size={16} /> 插入
+                </button>
+              )}
+              {active ? (
+                <button
+                  className="chat-primary"
+                  aria-label="中断回复"
+                  title="中断回复"
+                  disabled={busy}
+                  onClick={interrupt}
+                >
+                  <Square size={15} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  className="chat-primary"
+                  disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
+                  onClick={send}
+                  aria-label="发送"
+                >
+                  <ArrowUp size={19} />
+                </button>
+              )}
+            </div>
           </div>
         </div>
         <div className="chat-compose-bar">
