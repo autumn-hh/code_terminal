@@ -19,13 +19,16 @@ test("terminal font choices preserve fallback and validate stored weights", () =
 });
 
 test("Christmas chrome and ANSI colors stay in sync after restoring settings", () => {
-  const saved = normalizeTerminalAppearance({ preset: "christmas", fontSize: 17, lineHeight: 1.5 });
+  const saved = { preset: "christmas", background: "#091f20", fontSize: 17, lineHeight: 1.5 };
   const restored = normalizeTerminalAppearance(JSON.parse(JSON.stringify(saved)));
   assert.equal(restored.preset, "christmas");
   assert.equal(restored.fontSize, 17);
   assert.equal(restored.lineHeight, 1.5);
   const terminal = getXtermTheme(restored);
   const chrome = getTerminalChrome(restored);
+  assert.equal(restored.background, "#300c13");
+  assert.equal(terminal.background, restored.background);
+  assert.equal(chrome.sidebar, "#671322");
   assert.equal(chrome.background, terminal.background);
   assert.equal(chrome.accent, terminal.cursor);
   assert.equal(terminal.red, "#ff8088");

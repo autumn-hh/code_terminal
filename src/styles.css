@@ -138,8 +138,8 @@ textarea {
 }
 
 .shell[data-theme="christmas"] .window-chrome {
-  background: linear-gradient(110deg, #174237, #10302d 52%, #46252b);
-  border-bottom-color: #967947;
+  background: linear-gradient(110deg, #b5122b, #971126 52%, #740f20);
+  border-bottom-color: #d9a957;
 }
 
 .shell[data-theme="christmas"] .window-chrome::after {
@@ -149,7 +149,7 @@ textarea {
   height: 6px;
   pointer-events: none;
   background:
-    radial-gradient(circle at 12px 1px, #ff7880 2px, #fa435740 3px, transparent 6px),
+    radial-gradient(circle at 12px 1px, #fff5e9 2px, #fff5e940 3px, transparent 6px),
     radial-gradient(circle at 44px 1px, #ffdd89 2px, #ffc45440 3px, transparent 6px),
     radial-gradient(circle at 76px 1px, #95efbd 2px, #46dd8840 3px, transparent 6px);
   background-size: 96px 6px;
