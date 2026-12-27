@@ -1871,9 +1871,9 @@ export function App() {
 
         {error && <div className="error-strip">{error}</div>}
         {settingsOpen && (
-          <section className="settings-popover" role="dialog" aria-label="工作区设置">
+          <section className="settings-popover workspace-settings" role="dialog" aria-label="工作区设置">
             <header className="settings-popover-header">
-              <strong>设置</strong>
+              <strong><Settings size={18} aria-hidden="true" />工作区设置</strong>
               <button title="关闭设置" type="button" onClick={() => setSettingsOpen(false)}>
                 <X size={15} />
               </button>
@@ -1986,8 +1986,24 @@ export function App() {
 
             <div className="settings-divider" />
             <div className="settings-section-title">
-              <Palette size={14} />
+              <Palette size={17} aria-hidden="true" />
               <span>终端外观</span>
+            </div>
+            <div className="settings-preview" aria-hidden="true" style={{
+              backgroundColor: terminalAppearance.background,
+              color: terminalAppearance.foreground,
+              lineHeight: terminalAppearance.lineHeight,
+            }}>
+              <div className="settings-preview-header">
+                <SquareTerminal size={14} />
+                <span>终端预览</span>
+                <span>{terminalAppearance.fontSize}px · {terminalAppearance.lineHeight.toFixed(2)}</span>
+              </div>
+              <div className="settings-preview-code">
+                <div><b>❯</b> echo "Hello, Code Terminal!"</div>
+                <div>Hello, Code Terminal!</div>
+                <div><b>❯</b> <i style={{ backgroundColor: terminalAppearance.cursor }} /></div>
+              </div>
             </div>
             <div className="appearance-group theme-group">
               <span className="appearance-label">主题</span>
@@ -1998,6 +2014,7 @@ export function App() {
                     <button
                       key={preset}
                       className={`theme-choice ${terminalAppearance.preset === preset ? "active" : ""}`}
+                      aria-pressed={terminalAppearance.preset === preset}
                       title={`${palette.label}主题`}
                       onClick={() => applyThemePreset(preset)}
                     >
@@ -2011,6 +2028,7 @@ export function App() {
                 })}
                 <button
                   className={`theme-choice ${terminalAppearance.preset === "custom" ? "active" : ""}`}
+                  aria-pressed={terminalAppearance.preset === "custom"}
                   title="切换到自定义主题"
                   onClick={applyCustomTheme}
                 >
@@ -2090,8 +2108,10 @@ export function App() {
               {colorFields.map((field) => (
                 <label className="color-field" key={field.key}>
                   <span>{field.label}</span>
+                  <small>{terminalAppearance[field.key].toUpperCase()}</small>
                   <input
                     type="color"
+                    aria-label={field.label}
                     value={terminalAppearance[field.key]}
                     onChange={(event) => updateTerminalColor(field.key, event.target.value)}
                   />

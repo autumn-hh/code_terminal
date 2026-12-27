@@ -64,6 +64,354 @@
   border-radius: 50%;
 }
 
+/* Workspace settings */
+.settings-popover.workspace-settings {
+  --settings-accent-line: color-mix(in srgb, var(--terminal-accent) 38%, var(--ui-line));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  padding: 20px;
+  border-radius: 16px;
+  border-color: var(--ui-line);
+  box-shadow: 0 4px 12px #10182812, 0 20px 56px #10182830;
+  overscroll-behavior: contain;
+  scroll-padding-top: 64px;
+  container: workspace-settings / inline-size;
+}
+
+.workspace-settings .settings-popover-header {
+  gap: 12px;
+  padding-bottom: 14px;
+  box-shadow: 0 -20px var(--terminal-bg);
+}
+
+.workspace-settings .settings-popover-header strong {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings .settings-popover-header strong svg {
+  flex: none;
+  color: var(--terminal-accent);
+}
+
+.workspace-settings .settings-popover-header button {
+  flex: none;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: var(--ui-radius);
+  background: var(--panel-soft);
+}
+
+.workspace-settings .settings-popover-header button:hover {
+  color: var(--terminal-fg);
+  background: var(--panel-hover);
+}
+
+.workspace-settings .settings-row,
+.workspace-settings .theme-group {
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.workspace-settings :is(.settings-row-label, .appearance-label) {
+  color: color-mix(in srgb, var(--terminal-fg) 78%, var(--terminal-muted));
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings .settings-divider {
+  margin: 2px 0;
+}
+
+.workspace-settings .settings-section-title {
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.workspace-settings .chat-layout-select {
+  width: 100%;
+  max-width: 240px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  border-color: var(--ui-line);
+  font-size: 13px;
+}
+
+.workspace-settings .chat-layout-select:hover {
+  border-color: var(--settings-accent-line);
+}
+
+.workspace-settings .settings-command-grid {
+  flex-wrap: wrap;
+  gap: 8px;
+  overflow: visible;
+}
+
+.workspace-settings :is(.settings-command-grid, .settings-segments) button {
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings .settings-command-grid button:enabled {
+  border-color: var(--ui-line);
+}
+
+.workspace-settings .settings-command-grid button.danger:enabled:not(:hover) {
+  color: color-mix(in srgb, #e5484d 72%, var(--terminal-fg));
+  background: color-mix(in srgb, #e5484d 7%, var(--terminal-bg));
+  border-color: color-mix(in srgb, #e5484d 24%, var(--terminal-bg));
+}
+
+.workspace-settings :is(.settings-segments, .theme-segments, .value-stepper) {
+  padding: 4px;
+  gap: 4px;
+  border: 1px solid var(--ui-line);
+  border-radius: 11px;
+}
+
+.workspace-settings .theme-segments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 94px), 1fr));
+  overflow: visible;
+}
+
+.workspace-settings .theme-choice {
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 8px;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings .theme-swatch {
+  width: 16px;
+  height: 16px;
+  box-shadow: 0 0 0 1px var(--ui-line);
+}
+
+.workspace-settings :is(.theme-choice, .settings-segments button):hover:not(.active) {
+  color: var(--terminal-fg);
+  background: var(--panel-hover);
+}
+
+.workspace-settings :is(.theme-choice, .settings-segments button).active {
+  color: color-mix(in srgb, var(--terminal-accent) 72%, var(--terminal-fg));
+  background: var(--ui-selected);
+  border-color: var(--settings-accent-line);
+  box-shadow: 0 1px 3px #1018280d;
+  font-weight: 650;
+}
+
+.workspace-settings > .appearance-group:not(.theme-group):not(.color-group) {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+}
+
+.workspace-settings .value-stepper {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 32px;
+  min-width: 0;
+  width: 100%;
+}
+
+.workspace-settings .value-stepper button {
+  width: 100%;
+  min-height: 30px;
+  border-radius: 7px;
+}
+
+.workspace-settings .value-stepper button:hover {
+  color: var(--terminal-accent);
+  background: var(--panel-hover);
+}
+
+.workspace-settings .value-input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 3px;
+  color: var(--terminal-fg);
+  background: var(--terminal-bg);
+  border-color: var(--ui-line);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.workspace-settings .color-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  justify-self: stretch;
+  gap: 10px;
+  overflow: visible;
+}
+
+.workspace-settings .color-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  color: var(--terminal-fg);
+  background: var(--panel-soft);
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--ui-motion), background-color var(--ui-motion);
+}
+
+.workspace-settings .color-field:hover,
+.workspace-settings .color-field:focus-within {
+  border-color: var(--settings-accent-line);
+  background: var(--panel-hover);
+}
+
+.workspace-settings .color-field small {
+  grid-column: 1;
+  color: var(--terminal-muted);
+  font: 11px/1.3 var(--terminal-font-family);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.workspace-settings .color-field input {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  width: 34px;
+  height: 34px;
+  padding: 3px;
+  background: var(--terminal-bg);
+  border-color: var(--ui-line);
+  border-radius: 9px;
+}
+
+.workspace-settings .color-field input::-webkit-color-swatch-wrapper { padding: 0; }
+.workspace-settings .color-field input::-webkit-color-swatch { border: 0; border-radius: 5px; }
+
+.settings-preview {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--ui-line);
+  border-radius: 12px;
+}
+
+.settings-preview-header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 14px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.settings-preview-header span:last-child {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  opacity: .75;
+}
+
+.settings-preview-code {
+  padding: 14px 16px;
+  font-family: var(--terminal-font-family);
+  font-size: var(--terminal-font-size);
+  overflow-wrap: anywhere;
+}
+
+.settings-preview-code b { color: var(--terminal-accent); }
+.settings-preview-code i {
+  display: inline-block;
+  width: .55em;
+  height: 1em;
+  vertical-align: -.15em;
+  border-radius: 1px;
+}
+
+.workspace-settings :is(button, select, .value-input, .color-field input):focus-visible {
+  outline: 2px solid var(--terminal-accent);
+  outline-offset: 2px;
+}
+
+@container workspace-settings (max-width: 420px) {
+  .workspace-settings > .appearance-group:not(.theme-group):not(.color-group) {
+    grid-column: 1 / -1;
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+
+  .workspace-settings .settings-row,
+  .workspace-settings .theme-group {
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .workspace-settings .theme-group { grid-template-columns: minmax(0, 1fr); }
+  .workspace-settings .settings-command-grid button { padding-inline: 8px; }
+  .workspace-settings .settings-segments button { padding-inline: 5px; }
+  .workspace-settings .color-group { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .workspace-settings .color-field {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    padding: 9px 4px;
+  }
+  .workspace-settings .color-field input { grid-column: 1; grid-row: 1; }
+  .workspace-settings .color-field small { font-size: 10px; }
+}
+
+@container workspace-settings (max-width: 300px) {
+  .workspace-settings .settings-row { grid-template-columns: minmax(0, 1fr); }
+  .workspace-settings .color-group { grid-template-columns: minmax(0, 1fr); }
+  .workspace-settings .color-field {
+    grid-template-columns: minmax(0, 1fr) auto;
+    justify-items: start;
+    padding: 8px 12px;
+  }
+  .workspace-settings .color-field input { grid-column: 2; grid-row: 1 / 3; }
+}
+
+@media (pointer: coarse), (max-width: 480px) {
+  .settings-popover.workspace-settings {
+    padding: 14px;
+    gap: 14px;
+    max-height: calc(100% - 60px);
+  }
+
+  .workspace-settings .settings-popover-header { box-shadow: 0 -14px var(--terminal-bg); }
+  .workspace-settings .settings-popover-header button { width: 44px; height: 44px; }
+  .workspace-settings :is(.settings-command-grid button, .settings-segments button, .theme-choice, .value-stepper button, .chat-layout-select) {
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+  .workspace-settings .value-stepper { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  .workspace-settings .value-input { height: 44px; font-size: 16px; }
+  .workspace-settings .color-field input { width: 44px; height: 44px; }
+}
+
 .settings-command-grid button:not(:disabled),
 .project-picker-button,
 .project-picker-secondary {
