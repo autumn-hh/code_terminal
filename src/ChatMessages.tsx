@@ -69,7 +69,7 @@ function ImagePreview({ id, path, alt, thumbnail }: { id: string; path: string; 
   </span>;
 }
 
-function CopyButton({ text, label }: { text: () => string; label: string }) {
+export function CopyButton({ text, label }: { text: () => string; label: string }) {
   const [state, setState] = useState<"ready" | "done" | "failed">("ready");
   useEffect(() => {
     if (state === "ready") return;

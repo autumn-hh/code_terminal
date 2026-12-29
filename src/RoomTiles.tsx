@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AtSign, Maximize2, Minimize2, X } from "lucide-react";
 import { MessageBody } from "./ChatMessages";
-import { brands, hostOf, type Job, type Member, type Room } from "./roomLogic";
+import { RoomPost, type RoomPostActions } from "./RoomPost";
+import { brands, hostOf, memberKey, type Job, type Member, type Room } from "./roomLogic";
 import "./roomTiles.css";
 
 type Props = {
@@ -10,12 +11,13 @@ type Props = {
   partial: string;
   paused: boolean;
   hasDraft: (id: string) => boolean;
-  recipient: string;
+  selected: string[];
+  actions: RoomPostActions;
   onRecipient: (id: string) => void;
 };
 
-function MemberLog({ room, member, live, hidden }: {
-  room: Room; member: Member; live?: string; hidden: boolean;
+function MemberLog({ room, member, live, hidden, actions }: {
+  room: Room; member: Member; live?: string; hidden: boolean; actions: RoomPostActions;
 }) {
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -27,19 +29,15 @@ function MemberLog({ room, member, live, hidden }: {
     if (!hidden) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
   }}>
     {room.posts.map((post, index) => {
-      if (!post.provider) return <article key={index} className="room-user">{post.text}</article>;
-      if (post.memberId !== member.id) return null;
-      return <article className="room-answer" key={index}>
-        <small className="room-progress">{[post.name, post.role, typeof post.stage === "string" && post.stage,
-          post.summary && "讨论总结"].filter(Boolean).join(" · ")}</small>
-        <MessageBody text={post.text}/>
-      </article>;
+      if (post.provider && post.memberId !== member.id) return null;
+      if (!post.provider && post.audience && !post.audience.includes(memberKey(member))) return null;
+      return <RoomPost key={index} post={post} room={room} actions={actions}/>;
     })}
     {live && <MessageBody text={live}/>}
   </div>;
 }
 
-export function RoomTiles({ room, queue, partial, paused, hasDraft, recipient, onRecipient }: Props) {
+export function RoomTiles({ room, queue, partial, paused, hasDraft, selected, actions, onRecipient }: Props) {
   const [zoom, setZoom] = useState("");
   const [closed, setClosed] = useState<string[]>([]);
   const shown = room.members.filter(m => !closed.includes(m.id));
@@ -58,9 +56,9 @@ export function RoomTiles({ room, queue, partial, paused, hasDraft, recipient, o
     <div className="room-tile-grid" data-count={focused ? 1 : visible.length}>
       {room.members.map(member => {
         const hidden = !visible.includes(member) || (focused && zoom !== member.id);
-        const active = parallel || job?.id === member.id;
+        const active = parallel ? queue.some(j => j.phase === "independent" && j.id === member.id) : job?.id === member.id;
         const ready = parallel && hasDraft(member.id);
-        const selected = member.id === recipient;
+        const targeted = selected.includes(member.id);
         const detail = [!direct && hostOf(room) === member && "主持", !direct && member.role, brands[member.provider], member.model].filter(Boolean).join(" · ");
         const status = ready ? (direct ? "已回复" : "已完成，待统一展示") : active ? paused ? "已暂停" : direct ? "回复中" : parallel ? "独立分析中" : job.summary ? "总结中" : "发言中"
           : queue.some(j => j.id === member.id) ? "等待发言" : "";
@@ -70,8 +68,8 @@ export function RoomTiles({ room, queue, partial, paused, hasDraft, recipient, o
             <i className={"chat-brand chat-brand-" + member.provider}/>
             <div><strong title={member.name}>{member.name}</strong><small title={detail}>{detail}</small></div>
             {status && <small role="status">{status}</small>}
-            <button aria-pressed={selected} title={(selected ? "取消点名 " : "点名 ") + member.name}
-              onClick={() => onRecipient(selected ? "" : member.id)}><AtSign size={15}/></button>
+            <button aria-pressed={targeted} title={(targeted ? "取消点名 " : "点名 ") + member.name}
+              onClick={() => onRecipient(member.id)}><AtSign size={15}/></button>
             {visible.length > 1 && <button title={focused ? "还原分屏" : "放大 " + member.name} onClick={() => setZoom(focused ? "" : member.id)}>
               {focused ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
             </button>}
@@ -79,7 +77,7 @@ export function RoomTiles({ room, queue, partial, paused, hasDraft, recipient, o
               setZoom(""); setClosed([...closed, member.id]);
             }}><X size={15}/></button>}
           </header>
-          <MemberLog room={room} member={member} hidden={hidden}
+          <MemberLog room={room} member={member} hidden={hidden} actions={actions}
             live={active && !paused && !parallel ? partial || "正在思考…" : undefined}/>
         </section>;
       })}

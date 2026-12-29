@@ -155,7 +155,7 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
   assert.equal(projectChats(states, "other").busy, false);
 });
 
-import { advance, context, createRoom, DiscussionBudget, enterRooms, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
+import { advance, context, createRoom, directMessage, DiscussionBudget, enterRooms, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
 import { makeTemplate, parseTemplates, presets, roomFromPreset, roomFromTemplate } from "../.test-dist/teamTemplates.js";
 import { builtins, parseRoles, roleSummary, upgradedPrompt } from "../.test-dist/roomRoles.js";
 import { hostOf } from "../.test-dist/roomLogic.js";
@@ -805,4 +805,45 @@ test("retry notices follow the current turn without hiding permanent errors", ()
   const failed = receive(next, event("error", { error, willRetry: false }));
   assert.equal(failed.retry, undefined);
   assert.equal(receive(failed, event("item/agentMessage/delta", delta)).warning, error.message);
+});
+test("direct chat resolves chips and multiple mentions without sending routing text", () => {
+  const room = createRoom([]);
+  room.members.push({ ...room.members[0], id: "2", name: "Gemini", provider: "gemini" });
+  const one = directMessage(room, "@codex，hello", []);
+  assert.deepEqual(one.jobs, [{ id: "0", round: 1 }]);
+  assert.equal(one.post.text, "hello");
+  const pair = directMessage(room, "@Claude @codex: reply ok no tools", ["0"]);
+  assert.deepEqual(pair.post.to, ["Codex", "Claude"]);
+  assert.equal(pair.post.text, "reply ok no tools");
+  assert.deepEqual(pair.jobs.map(j => [j.id, j.phase]), [["0", "independent"], ["1", "independent"]]);
+  assert.equal(directMessage(room, "@所有人 hello", ["0"]).jobs.length, 3);
+  assert.equal(directMessage(room, "mail a@b.test", []).post.text, "mail a@b.test");
+  assert.throws(() => directMessage(room, "@missing hello", []));
+  assert.throws(() => directMessage(room, "@Codex", []));
+  assert.throws(() => directMessage(room, "hello", ["removed"]));
+});
+
+test("room history isolates private turns, shares opted-in turns and forwards only an explicit quote", () => {
+  const room = createRoom([]);
+  const [a,b] = room.members;
+  const prompt = (m, seen = 0) => promptFor(room, m, { id: m.id, round: 1 }, seen);
+  room.posts.push(directMessage(room, "private question", [a.id]).post,
+    { memberId: a.id, provider: a.provider, model: a.model, name: a.name, text: "private answer", shared: false },
+    directMessage(room, "hello", []).post);
+  assert.match(prompt(a), /private answer/);
+  assert.equal(prompt(a, 2), "hello");
+  assert.equal(prompt(b), "hello");
+  assert.equal(prompt({ ...a, model: "other" }), "hello");
+  room.shared = true;
+  room.posts.push(directMessage(room, "public question", [a.id]).post,
+    { memberId: a.id, name: a.name, provider: a.provider, model: a.model, text: "public answer", shared: true },
+    directMessage(room, "thoughts?", [b.id]).post);
+  assert.match(prompt(b), /public answer/);
+  assert.doesNotMatch(prompt(b), /private/);
+  room.shared = false;
+  room.posts.push(directMessage(room, "review", [b.id], { name: a.name, text: "chosen excerpt" }).post);
+  assert.match(prompt(b), /chosen excerpt/);
+  assert.doesNotMatch(prompt(b), /private|public/);
+  room.mode = "round";
+  assert.doesNotMatch(prompt(b), /private question|private answer|chosen excerpt/);
 });

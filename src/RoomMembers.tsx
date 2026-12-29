@@ -9,6 +9,9 @@ import { invoke } from "./tauriRuntime";
 import "./roomMembers.css";
 
 type Props = {
+  addRef: React.RefObject<HTMLButtonElement>;
+  claudeFull: boolean;
+  onClaudeFull: (enabled: boolean) => void;
   direct: boolean;
   projectId: string;
   members: Member[];
@@ -29,7 +32,7 @@ function brand(provider: string) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + provider} />;
 }
 
-export function RoomMembers({ projectId, direct, members, statusFor, hostId, onHost, disabled, onChange, onDetected }: Props) {
+export function RoomMembers({ projectId, direct, members, statusFor, hostId, onHost, disabled, onChange, onDetected, addRef, claudeFull, onClaudeFull }: Props) {
   const [expanded, setExpanded] = useState<string>();
   const roleKey = "code-terminal.room-roles.v1." + projectId;
   const [custom, setCustom] = useState<Role[] | null>(() => {
@@ -86,10 +89,16 @@ export function RoomMembers({ projectId, direct, members, statusFor, hostId, onH
   return <aside className="room-members" aria-label="讨论成员">
     <div className="room-members-heading">
       <strong>讨论成员 <small>{members.length}/5</small></strong>
-      <button type="button" aria-label="添加成员" title="添加成员" disabled={disabled || members.length >= 5 || !available.length} onClick={add}>
+      <button ref={addRef} type="button" aria-label="添加成员" title="添加成员" disabled={disabled || members.length >= 5 || !available.length} onClick={add}>
         <Plus size={16} />
       </button>
     </div>
+    {!direct && members.some(m => m.provider === "claude") && <label>Claude 权限
+      <select aria-label="聊天室 Claude 权限" disabled={disabled} value={claudeFull ? "full" : "read"}
+        onChange={e => onClaudeFull(e.target.value === "full")}>
+        <option value="read">只读</option><option value="full">完全访问</option>
+      </select>
+    </label>}
     {custom === null && <small role="alert">本地角色库读取失败，内置角色仍可用。</small>}
     {members.map((m, index) => {
       function update(patch: Partial<Member>) {

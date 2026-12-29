@@ -1,0 +1,52 @@
+.room-post-to, .room-post-quote { display: block; color: var(--terminal-muted); font-size: 13px; }
+.room-post-quote {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
+  margin: 2px 0 6px;
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid var(--terminal-accent);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.room-main .room-post-name, .room-post-actions button, .room-post-actions summary {
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  background: transparent;
+}
+.room-post-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 14px; margin-bottom: 6px; }
+.room-post-heading small { color: var(--terminal-muted); }
+.room-main .room-post-name { font: inherit; font-weight: bold; text-align: start; }
+.room-post-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-width: 100%;
+  margin-inline-start: auto;
+  color: var(--terminal-muted);
+  font-weight: normal;
+}
+.room-post-actions details { max-width: 100%; }
+.room-post-actions summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  width: fit-content;
+  margin-inline-start: auto;
+}
+.room-post-actions summary::-webkit-details-marker { display: none; }
+.room-post-actions summary:focus-visible { outline: 2px solid var(--terminal-accent); }
+.room-post-actions summary:hover, .room-post-actions details[open] summary,
+.room-main .room-post-name:hover, .room-post-actions button:hover { background: var(--ui-hover); color: var(--terminal-fg); }
+@media (hover: hover) and (pointer: fine) {
+  .room-answer:not(:hover):not(:focus-within) .room-post-actions { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .room-post-actions :is(button, summary), .room-main .room-post-name { min-width: 40px; min-height: 40px; justify-content: center; }
+}

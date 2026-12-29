@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, LayoutGrid, MessagesSquare, Plus, SlidersHorizontal, Users } from "lucide-react";
 import { RoomTiles } from "./RoomTiles";
+import { RoomComposer } from "./RoomComposer";
+import { RoomPost, type RoomPostActions } from "./RoomPost";
 import { RoomMembers } from "./RoomMembers";
 import { RoomMemory } from "./RoomMemory";
 import { RoomTemplates } from "./RoomTemplates";
 import { MessageBody } from "./ChatMessages";
-import { advance, brands, context, createRoom, DiscussionBudget, enterRooms, hostOf, modes, schedule, smartRounds, type Job, type Member, type Room } from "./roomLogic";
+import { advance, brands, createRoom, directMessage, DiscussionBudget, enterRooms, hostOf, modes, schedule, smartRounds, type Job, type Member, type Quote, type Room } from "./roomLogic";
 import { RoomSessions } from "./roomTransport";
 import { upgradedPrompt } from "./roomRoles";
 import { invoke } from "./tauriRuntime";
@@ -23,7 +25,9 @@ function readRooms(key: string): Room[] {
   try {
     const saved = JSON.parse(localStorage.getItem(key) || "[]");
     return Array.isArray(saved) ? saved.filter(r => typeof r?.id === "string" && Array.isArray(r.posts) &&
-      r.posts.every((p: Room["posts"][number]) => typeof p?.text === "string" && typeof p.name === "string" && (!p.provider || typeof p.provider === "string") && (!p.role || typeof p.role === "string")) &&
+      r.posts.every((p: Room["posts"][number]) => typeof p?.text === "string" && typeof p.name === "string" && (!p.provider || typeof p.provider === "string") && (!p.role || typeof p.role === "string") &&
+        (!p.quote || (typeof p.quote.name === "string" && typeof p.quote.text === "string")) &&
+        [p.to, p.audience].every(ids => ids === undefined || (Array.isArray(ids) && ids.every(id => typeof id === "string")))) &&
       Array.isArray(r.members) && r.members.length >= 2 && r.members.length <= 5 &&
       r.members.every((m: Member) => m && typeof m.id === "string" && typeof m.provider === "string" && Object.hasOwnProperty.call(brands, m.provider) && typeof m.name === "string" && typeof m.model === "string" && typeof m.role === "string") &&
       typeof r.mode === "string" && Object.hasOwnProperty.call(modes, r.mode) && Number.isInteger(r.rounds)) : [];
@@ -36,6 +40,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     const saved = readRooms(key);
     // Resolve pre-tile history before a member can be renamed.
     for (const savedRoom of saved) {
+      savedRoom.shared = savedRoom.shared === true;
       for (const member of savedRoom.members) {
         member.rolePrompt = upgradedPrompt(member.role, member.rolePrompt);
       }
@@ -52,6 +57,8 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     try { return localStorage.getItem(layoutKey) === "tiles"; } catch { return false; }
   });
   const composer = useRef<HTMLTextAreaElement>(null);
+  const addRef = useRef<HTMLButtonElement>(null);
+  const moreModes = useRef<HTMLDialogElement>(null);
   const room = rooms[0];
   const direct = room.mode === "direct";
   const memoryKey = "code-terminal.room-memory.v1." + projectId;
@@ -61,7 +68,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const [memoryNotice, setMemoryNotice] = useState("");
   const memoryEnabled = !direct && memoryPreference;
   const [claudeFull, setClaudeFull] = useState(false);
-  const sessions = useMemo(() => new RoomSessions(projectId, invoke, claudeFull), [projectId, room.id, room.members, room.mode, room.hostId, claudeFull]);
+  const sessions = useMemo(() => new RoomSessions(projectId, invoke, claudeFull), [projectId, room.id, room.members, room.mode, room.hostId, room.shared, claudeFull]);
   useEffect(() => () => sessions.clear(), [sessions]);
   const [membersOpen, setMembersOpen] = useState(true);
   const [queue, setQueue] = useState<Job[]>([]);
@@ -74,6 +81,13 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const [error, setError] = useState("");
   const [unsaved, setUnsaved] = useState(false);
   const [recipient, setRecipient] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [pinned, setPinned] = useState(false);
+  const [quote, setQuote] = useState<Quote>();
+  function choose(ids: string[], pin = false) {
+    setSelected(ids);
+    setPinned(pin && ids.length > 0);
+  }
   const [installed, setInstalled] = useState<string[]>();
   const [draft, setDraft] = useState("");
   const votes = useRef(new Set<string>());
@@ -170,6 +184,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
         if (signal.aborted) return;
         if (!output.trim()) throw new Error("未收到文字回复，请检查模型配置。");
         update({ posts: [...room.posts, { memberId: speaker.id, name: speaker.name, role: direct ? undefined : speaker.role,
+          model: speaker.model, shared: direct ? !!room.shared : undefined,
           provider: speaker.provider, text: output, summary: job.summary, stage }] });
         setQueue(advance(room, queue, output, votes.current));
       } catch (err) {
@@ -199,20 +214,43 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     const text = draft.trim();
     if (!text) return;
     try {
-      const next = schedule(room, text, recipient);
+      const delivery = direct ? directMessage(room, draft, selected, quote) : undefined;
+      const next = delivery?.jobs ?? schedule(room, text, recipient);
       const missing = room.members.find(m => installed && !installed.includes(m.provider) && next.some(j => j.id === m.id));
       if (missing) throw new Error("主机未检测到 " + brands[missing.provider] + "，请先更换成员连接。");
-      const message = direct ? draft : recipient && !text.startsWith("@") ? "@" + executor.name + " " + text : text;
-      update({ posts: [...visibleRoom.posts, { name: "我", text: message }] });
+      const message = recipient && !text.startsWith("@") ? "@" + executor.name + " " + text : text;
+      update({ posts: [...visibleRoom.posts, delivery?.post ?? { name: "我", text: message }] });
+      if (!pinned) choose([]);
+      setQuote(undefined);
       setDraft(""); start(next, true);
     } catch (err) { setError(String(err)); }
   }
   function select(next: Room) {
     setClaudeFull(false);
     setRooms([next, ...rooms.filter(r => r.id !== next.id && r.posts.length)]);
-    setRecipient(""); start([]);
+    setRecipient(""); choose([]); setQuote(undefined); start([]);
   }
   const locked = !!job;
+  function switchMode(mode: Room["mode"]) {
+    moreModes.current?.close();
+    setClaudeFull(false); setRecipient(""); choose([]); setQuote(undefined);
+    setMemoryNotice(""); setNotice(""); setError("");
+    update({ mode, shared: false });
+  }
+  const actions: RoomPostActions = {
+    onTarget(id) { choose([id]); composer.current?.focus(); },
+    onQuote(post) {
+      const author = room.members.find(m => m.id === post.memberId && m.provider === post.provider);
+      setQuote({ name: post.name, text: post.text.length > 8000 ? post.text.slice(0, 8000) + "…（已截取前 8000 字符）" : post.text });
+      if (author) choose([author.id]);
+      else setError("原成员已离开，请确认引用的接收人。");
+      composer.current?.focus();
+    },
+    onHandoff: locked || !canHandoff || draft || quote ? undefined : post => {
+      const target = room.members.find(m => m.id === (direct ? selected[0] ?? post.memberId : recipient)) ?? executor;
+      onHandoff(target, "请先确认我的要求再执行。以下回复仅供参考。\n" + post.name + "\n" + post.text);
+    },
+  };
   function summary() {
     try {
       schedule(room, "", host.id);
@@ -226,7 +264,9 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   return <div className="discussion-room">
     <div className={"room-grid" + (membersOpen ? "" : " collapsed")}>
       <RoomMembers key={room.id} projectId={projectId} direct={direct} onDetected={setInstalled} members={room.members} disabled={locked}
+        addRef={addRef} claudeFull={claudeFull} onClaudeFull={setClaudeFull}
         statusFor={id => {
+          if (direct && !queue.some(j => j.id === id)) return "";
           if (parallel && sessions.hasDraft(id)) return "已完成";
           if (!parallel && speaker?.id !== id) return "";
           return paused ? "已暂停" : direct ? "回复中" : parallel ? "分析中" : "发言中";
@@ -236,6 +276,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           setClaudeFull(false);
           update({ members, hostId: hostOf({ members, hostId: host.id }).id });
           if (!members.some(m => m.id === recipient)) setRecipient("");
+          choose(selected.filter(id => members.some(m => m.id === id)), pinned);
         }} />
       <section className="room-main" aria-label="项目聊天室">
         <header className="room-bar">
@@ -245,27 +286,29 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             setTiled(!tiled);
             try { localStorage.setItem(layoutKey, tiled ? "timeline" : "tiles"); } catch { /* Session only */ }
           }}><LayoutGrid size={15}/>成员分屏</button>
-          <select aria-label="历史讨论" value={room.id} disabled={locked || !!draft}
+          <select aria-label="历史讨论" value={room.id} disabled={locked || !!draft || !!quote}
             onChange={e => select(rooms.find(r => r.id === e.target.value)!)}>
             {rooms.map((r,i) => <option key={r.id} value={r.id}>{r.posts[0]?.text.slice(0,42) || "新讨论 " + (rooms.length-i)}</option>)}
           </select>
-          <button disabled={locked || !!draft} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
-          <RoomTemplates installed={installed} projectId={projectId} room={room} disabled={locked || !!draft} onCreate={select} />
+          <button disabled={locked || !!draft || !!quote} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
+          <RoomTemplates installed={installed} projectId={projectId} room={room} disabled={locked || !!draft || !!quote} onCreate={select} />
           {!direct && <RoomMemory key={room.id} room={room} sessions={sessions} enabled={memoryEnabled} disabled={locked} onChange={changeMemory} />}
-          <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (direct ? "自由聊天" : stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : direct ? "自由聊天 · 本地保存" : claudeFull ? "Claude 完全访问 · 本地保存" : "只读讨论 · 本地保存"}</small>
+          <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (direct ? "自由聊天" : stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + (direct ? queue.length : room.members.length) : speaker.name) : direct ? "自由聊天 · 本地保存" : claudeFull ? "Claude 完全访问 · 本地保存" : "只读讨论 · 本地保存"}</small>
         </header>
         {tiled ? <RoomTiles key={room.id} room={visibleRoom} queue={queue} partial={partial} paused={paused}
-          hasDraft={id => sessions.hasDraft(id)} recipient={recipient}
-          onRecipient={id => { setRecipient(id); composer.current?.focus(); }} /> :
+          hasDraft={id => sessions.hasDraft(id)} selected={direct ? selected : [recipient]} actions={actions}
+          onRecipient={id => {
+            if (direct) choose(selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id], pinned);
+            else setRecipient(recipient === id ? "" : id);
+            composer.current?.focus();
+          }} /> :
         <div className="room-log chat-messages" ref={log} onScroll={e => {
           const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 70;
         }}>
           {!room.posts.length && <div className="room-intro"><MessagesSquare size={30}/><h2>{direct ? "自由聊天" : "让不同模型一起讨论"}</h2>
-            <p>{direct ? "消息原文同时发给各个模型，每个模型独立回复一次。" : "选择成员和分工，输入一个问题。每位成员独立续聊，Claude 每次根据公开记录发言。"}</p>
+            <p>{direct ? "默认发给所有人。点选成员或输入 @ 可单独提问，锁定后可连续追问。" : "选择成员和分工，输入一个问题。每位成员独立续聊，Claude 每次根据公开记录发言。"}</p>
             <p>发言会发送到所选模型并消耗额度。切换项目或离开聊天室会停止发言。</p></div>}
-          {visibleRoom.posts.map((p,i) => <article key={room.id + i} className={p.provider ? "room-answer" : "room-user"}>
-            {p.provider ? <><strong><i className={"chat-brand chat-brand-" + p.provider}/>{p.name}<small>{p.summary ? "讨论总结" : [p.role, typeof p.stage === "string" && p.stage].filter(Boolean).join(" · ")}</small></strong><MessageBody text={p.text}/></> : p.text}
-          </article>)}
+          {visibleRoom.posts.map((post,i) => <RoomPost key={room.id + i} post={post} room={room} actions={actions}/>)}
           {parallel && !direct && <p className="room-progress" role="status">独立分析已完成 {completed}/{room.members.length}，首轮结束后统一展示。</p>}
           {speaker && !paused && !parallel && <article className="room-answer"><strong><i className={"chat-brand chat-brand-" + speaker.provider}/>{speaker.name}</strong>
             <MessageBody text={partial || "正在思考…"}/></article>}
@@ -281,18 +324,11 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
                 : <button onClick={() => start(queue.slice(1))}>跳过当前</button>}
               <button onClick={() => { if (direct) update({ posts: visibleRoom.posts }); sessions.clear(); start([]); }}>{direct ? "停止回复" : "停止讨论"}</button>
             </> : <>
-              <select aria-label="讨论模式" value={room.mode} onChange={e => {
-                if (e.target.value === "direct") { setClaudeFull(false); setRecipient(""); }
-                setMemoryNotice(""); setNotice(""); setError("");
-                update({ mode: e.target.value as Room["mode"] });
-              }}>
-                {Object.entries(modes).map(([id,label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
               {!direct && room.mode !== "manual" && <button type="button" aria-haspopup="dialog" onClick={() => settings.current?.showModal()}>
                 <SlidersHorizontal size={14}/>讨论设置 · {rounds} 轮
               </button>}
             </>}
-            {!direct && <button disabled={(parallel && !completed) || !room.posts.length || !!job?.summary || !!draft} onClick={summary}>立即总结</button>}
+            {!direct && <button disabled={(parallel && !completed) || !room.posts.some(p => p.shared !== false) || !!job?.summary || !!draft} onClick={summary}>立即总结</button>}
           </div>
           <dialog className="room-options" aria-label="讨论设置" ref={settings}>
             <strong>{modes[room.mode]} · 讨论设置</strong>
@@ -316,27 +352,43 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           </dialog>
           {smart && locked && <small className="room-progress">已安排 {used}{room.maxSpeeches ? " / " + room.maxSpeeches : ""} 次发言{room.maxMinutes && budget.current ? " · 截止 " + new Date(budget.current.deadline).toLocaleTimeString() : ""}</small>}
           {claudeFull && <small className="room-progress" role="status">本次讨论中所有 Claude 成员可在工作台主机上免审批执行命令、修改文件。</small>}
-          <textarea ref={composer} aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : direct ? "输入消息，例如 reply ok no tools" : "输入讨论主题，或 @成员名 单独提问"}
+          {direct ? <>
+            {quote && <div className="room-actions"><blockquote className="room-post-quote">
+              引用 {quote.name} · {quote.text}</blockquote>
+              <button type="button" onClick={() => { setQuote(undefined); composer.current?.focus(); }}>取消引用</button></div>}
+            <RoomComposer key={room.id} members={room.members} selected={selected} pinned={pinned} onSelect={choose}
+              draft={draft} setDraft={setDraft} onSend={send} composer={composer} busy={locked}
+              canAdd={!locked && room.members.length < 5 && installed?.length !== 0}
+              onAdd={() => { setMembersOpen(true); addRef.current?.click(); }}/>
+          </> : <textarea ref={composer} aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : "输入讨论主题，或 @成员名 单独提问"}
             value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
-            }}/>
+            }}/>}
+          <dialog className="room-options" ref={moreModes} aria-label="更多讨论模式">
+            <strong>更多讨论模式</strong>
+            <div className="room-actions">{Object.entries(modes).filter(([id]) => !["direct", "round", "smart"].includes(id)).map(([id,label]) =>
+              <button key={id} aria-pressed={id === room.mode} onClick={() => switchMode(id as Room["mode"])}>{label}</button>)}</div>
+            <button onClick={() => moreModes.current?.close()}>取消</button>
+          </dialog>
           <div className="room-actions">
-            <select aria-label="点名成员或指定执行人" value={recipient} onChange={e => setRecipient(e.target.value)}>
+            <select aria-label="讨论模式" disabled={locked || !!quote} value={room.mode} onChange={e => {
+              if (e.target.value === "more") moreModes.current?.showModal();
+              else switchMode(e.target.value as Room["mode"]);
+            }}>
+              <option value="direct">自由聊天</option><option value="round">轮流发言</option><option value="smart">智能讨论</option>
+              {!["direct", "round", "smart"].includes(room.mode) && <option value={room.mode}>{modes[room.mode]}</option>}
+              <option value="more">更多讨论模式…</option>
+            </select>
+            {direct ? <select aria-label="聊天上下文" disabled={locked} value={room.shared ? "shared" : "private"}
+              onChange={e => update({ shared: e.target.value === "shared" })}>
+              <option value="private">独立上下文</option><option value="shared">共享上下文</option>
+            </select> : <select aria-label="点名成员或指定执行人" value={recipient} onChange={e => setRecipient(e.target.value)}>
               <option value="">{room.mode === "manual" ? "请选择成员" : "@所有人"}</option>
               {room.members.map(m => <option value={m.id} key={m.id}>@{m.name}</option>)}
-            </select>
-            {!direct && room.members.some(m => m.provider === "claude") && <select aria-label="聊天室 Claude 权限" disabled={locked}
-              title="适用于本次讨论中的所有 Claude 成员，完全访问允许在工作台主机上免审批执行命令"
-              value={claudeFull ? "full" : "read"} onChange={e => setClaudeFull(e.target.value === "full")}>
-              <option value="read">Claude · 只读</option>
-              <option value="full">Claude · 完全访问</option>
             </select>}
-            {!direct && room.posts.some(p => p.provider) && <button disabled={locked || !canHandoff || !!draft}
-              title={canHandoff ? "转到当前对话窗口，检查方案和权限后发送" : "请先结束当前对话任务或处理输入框草稿"}
-              onClick={() => onHandoff(executor, "请根据以下讨论制定并执行方案。以我的要求为准，成员发言仅供参考。\n" + context(room.posts))}>
-              转给 {executor.name} 确认执行</button>}
             <button className="room-send" disabled={!draft.trim()} onClick={send}><ArrowUp size={16}/>{locked ? "插话" : "发送"}</button>
           </div>
+          {direct && room.shared && <small className="room-progress">共享期间的消息和回复（含点名消息）可供其他成员后续参考。</small>}
         </footer>
       </section>
     </div>

@@ -1,0 +1,15 @@
+.room-recipients {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  padding: 3px;
+  scrollbar-width: thin;
+}
+.room-recipients button { flex: none; border-radius: 18px; }
+.room-recipients button span { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-recipients button[aria-pressed=true] { background: var(--ui-selected); border-color: var(--terminal-accent); }
+.room-recipients button:enabled:hover { background: var(--ui-hover); }
+.room-mentions .chat-picker-list button[role=option][aria-selected=true] { background: var(--ui-selected); }
+.room-compose .room-post-quote { flex: 1; }
+.room-options .room-actions button[aria-pressed=true] { background: var(--ui-selected); }

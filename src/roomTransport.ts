@@ -45,7 +45,7 @@ export class RoomSessions {
   // Share one in-memory snapshot across rounds, retries and a manual summary. A new
   // user post always starts a new lookup, even when the text is identical.
   memoryFor(room: Room): Promise<ProjectMemory[] | null> {
-    const topic = [...room.posts].reverse().find(p => !p.provider);
+    const topic = [...room.posts].reverse().find(p => !p.provider && p.shared !== false);
     if (!topic) return Promise.resolve([]);
     if (this.memory?.topic !== topic) {
       const text = topic.text.replace(/^@[^\s，,：:。]+[\s，,：:。]*/u, "").replace(/\s+/gu, " ").trim();
@@ -88,7 +88,7 @@ export class RoomSessions {
         return;
       }
       this.drafts.set(job.id, { memberId: member.id, name: member.name, provider: member.provider, text,
-        ...(room.mode === "direct" ? {} : { role: member.role, stage: "第 1 轮 · 独立分析" }) });
+        ...(room.mode === "direct" ? { shared: !!room.shared, model: member.model } : { role: member.role, stage: "第 1 轮 · 独立分析" }) });
       progress(this.drafts.size);
     }));
     if (signal.aborted) throw new DOMException("已停止讨论", "AbortError");
