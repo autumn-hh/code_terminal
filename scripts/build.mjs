@@ -1,16 +1,14 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
-  realpathSync, renameSync, rmSync, unlinkSync, utimesSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { constants, copyFileSync, existsSync, lstatSync, readFileSync, readdirSync,
+  realpathSync, rmSync, unlinkSync, utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const target = join(root, 'src-tauri', 'target');
 const release = join(target, 'release');
-const delivery = join(target, 'delivery');
-const name = 'code-terminal.exe';
-const exe = join(release, name);
+const exe = join(release, 'code-terminal.exe');
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex');
 const mib = bytes => (bytes / 1048576).toFixed(2) + ' MiB';
 const legacy = /^code-terminal(?:-[a-f0-9]{7,40}-running|-running-[a-f0-9]{32}|\.running-(?:\d+|\d{8}-\d{4})|-before-(?:compact|session-links|wheel-sync)-\d{8}-\d{6})\.exe$/i;
@@ -99,23 +97,12 @@ function build(args) {
     { cwd: root, stdio: 'inherit' });
   if (result.status !== 0) {
     if (previous && !existsSync(exe)) copyFileSync(previous.backup, exe, constants.COPYFILE_EXCL);
-    throw result.error ?? new Error('Tauri build failed. Delivery unchanged.');
+    throw result.error ?? new Error('Tauri build failed.');
   }
   if (!standard) return;
   const size = lstatSync(checked(exe)).size;
   if (!size) throw new Error('Empty Windows binary');
-  checked(target);
-  mkdirSync(delivery, { recursive: true });
-  const output = join(checked(delivery), name);
-  const temp = output + '.' + randomUUID() + '.tmp';
-  try {
-    copyFileSync(exe, temp, constants.COPYFILE_EXCL);
-    if (hash(temp) !== hash(exe)) throw new Error('Delivery verification failed');
-    renameSync(temp, output);
-  } finally {
-    if (existsSync(temp)) unlinkSync(temp);
-  }
-  console.log('Windows delivery:', output, mib(size), previous ? '(delta ' + (size - previous.size) + ' bytes)' : '(first build)');
+  console.log('Windows EXE:', exe, mib(size), previous ? '(delta ' + (size - previous.size) + ' bytes)' : '(first build)');
   try { maintain(true); } catch (error) { console.warn('Cleanup stopped:', error.message); }
 }
 
