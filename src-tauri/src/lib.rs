@@ -386,6 +386,27 @@ fn codex_project_path(store: &StateStore, project_id: &str) -> Result<String, St
 }
 
 #[tauri::command]
+async fn preview_local_image(
+    app: AppHandle,
+    store: State<'_, StateStore>,
+    project_id: String,
+    path: String,
+) -> Result<String, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let cwd = codex_project_path(&store, &project_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = attachments::local_image_path(Path::new(&cwd), &path)?;
+        let allowed = app.dialog()
+            .message(format!("仅本次读取并显示以下图片？\n{}", file.display()))
+            .title("本地图片预览")
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show();
+        if !allowed { return Err("已取消预览".into()); }
+        attachments::read_image(&file)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn codex_chat(
     store: State<'_, StateStore>,
     project_id: String,
@@ -702,6 +723,7 @@ pub fn run() {
             open_external_web_url,
             list_codex_sessions,
             codex_chat,
+            preview_local_image,
             terminal_start,
             terminal_write,
             terminal_resize,

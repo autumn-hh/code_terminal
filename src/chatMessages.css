@@ -137,3 +137,8 @@
   .chat-copy, .chat-activity > summary { min-width: 40px; min-height: 40px; justify-content: center; }
   .chat-activity > summary { justify-content: flex-start; }
 }
+.chat-image { overflow-wrap: anywhere; }
+.chat-image button { max-width: 100%; overflow-wrap: anywhere; white-space: normal; cursor: pointer; }
+.chat-image .chat-image-zoom { display: block; background: transparent; border: 0; padding: 0; cursor: zoom-in; }
+.chat-image button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.chat-image button:hover { opacity: .85; }

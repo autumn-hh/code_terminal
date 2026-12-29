@@ -74,17 +74,38 @@ pub fn save_attachment(root: &Path, name: &str, bytes: &[u8]) -> Result<String, 
 }
 
 pub fn chat_image(cwd: &Path, uploads: &Path, path: &str) -> Result<String, String> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
-    use std::io::Read;
     let invalid = "图片不可用或不在当前项目和上传目录内";
-    #[cfg(windows)]
-    if path.replace('/', "\\").starts_with("\\\\") { return Err(invalid.into()); }
-    let file = cwd.join(path).canonicalize().map_err(|_| invalid)?;
-    if ![cwd, uploads].iter().any(|dir| dir.canonicalize().is_ok_and(|root| file.starts_with(root)))
-        || !file.is_file()
-    {
+    let file = local_image_path(cwd, path).map_err(|_| invalid)?;
+    if ![cwd, uploads].iter().any(|dir| dir.canonicalize().is_ok_and(|root| file.starts_with(root))) {
         return Err(invalid.into());
     }
+    read_image(&file)
+}
+
+pub(super) fn local_image_path(cwd: &Path, path: &str) -> Result<std::path::PathBuf, String> {
+    let path = cwd.join(path);
+    #[cfg(windows)]
+    if path.to_string_lossy().replace('/', "\\").starts_with("\\\\") {
+        return Err("不支持网络共享或设备路径".into());
+    }
+    let file = path.canonicalize().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "图片不存在",
+        std::io::ErrorKind::PermissionDenied => "没有图片读取权限",
+        _ => "无法解析图片路径",
+    })?;
+    #[cfg(windows)]
+    if !matches!(file.components().next(), Some(std::path::Component::Prefix(p))
+        if matches!(p.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_))) {
+        return Err("不支持网络共享或设备路径".into());
+    }
+    Ok(file)
+}
+
+pub(super) fn read_image(file: &Path) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    let invalid = "无法读取图片，请检查文件权限";
+    if !file.is_file() { return Err("图片路径不是普通文件".into()); }
     let mut bytes = Vec::new();
     fs::File::open(file).map_err(|_| invalid)?.take(MAX_ATTACHMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes).map_err(|_| invalid)?;
@@ -115,6 +136,16 @@ mod tests {
         assert!(chat_image(&project, &uploads, "fake.png").is_err());
         fs::copy(image, root.join("outside.png")).unwrap();
         assert!(chat_image(&project, &uploads, "../outside.png").is_err());
+        let outside = local_image_path(&project, "../outside.png").unwrap();
+        assert!(read_image(&outside).unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(read_image(&project.join("fake.png")).unwrap_err(), "不支持的图片格式");
+        assert_eq!(local_image_path(&project, "missing.png").unwrap_err(), "图片不存在");
+        fs::File::create(&outside).unwrap().set_len(MAX_ATTACHMENT_BYTES as u64 + 1).unwrap();
+        assert_eq!(read_image(&outside).unwrap_err(), "图片超过 25 MB");
+        #[cfg(windows)]
+        for path in [r"\\host\share\a.png", "//host/share/a.png", r"\\.\pipe\a"] {
+            assert_eq!(local_image_path(&project, path).unwrap_err(), "不支持网络共享或设备路径");
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

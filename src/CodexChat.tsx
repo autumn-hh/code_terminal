@@ -261,6 +261,14 @@ export function CodexChat({
     else geminiRefreshed.current = 0;
   }, [geminiInstalled, project.id]);
   const active = stream.active;
+  useEffect(() => {
+    const retry = stream.retry;
+    if (!retry) return;
+    const timer = window.setTimeout(() => {
+      setStream(prev => prev.retry === retry ? { ...prev, retry: undefined } : prev);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [stream.retry]);
   const prompt = stream.pending[0];
   const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
   const hasDraft = !!draft || !!paths.length;
@@ -622,7 +630,7 @@ export function CodexChat({
           <ChatMessages projectId={project.id} turns={stream.turns} answer={codex ? send : undefined} disabled={busy || !!offline || !!prompt || !!missing} />
           {active && (
             <p role="status" className="chat-progress">
-              {prompt ? "等待确认" : name + " 正在处理…"}
+              {prompt ? "等待确认" : stream.retry?.message ?? (name + " 正在处理…")}
             </p>
           )}
         </div>

@@ -753,3 +753,20 @@ test("only reasoning summaries are rendered and tool output and usage remain sep
   assert.equal(state.usage, usage);
   assert.ok(!JSON.stringify(state).includes("raw"));
 });
+test("retry notices follow the current turn without hiding permanent errors", () => {
+  const initial = { threadId: "t", turns: [], pending: [], active: "a" };
+  const event = (method, params) => ({ method, params: { threadId: "t", turnId: "a", ...params } });
+  const error = { message: "Reconnecting... 1/5" };
+  const retry = receive(initial, event("error", { error }));
+  assert.equal(retry.warning, undefined);
+  assert.equal(retry.retry.message, "正在重新连接 1/5");
+  const next = receive(retry, event("error", { willRetry: true, error: { message: "Reconnecting… 2/5" } }));
+  assert.equal(next.retry.message, "正在重新连接 2/5");
+  const delta = { itemId: "i", delta: "ok" };
+  assert.equal(receive(next, event("item/agentMessage/delta", { ...delta, turnId: "b" })).retry, next.retry);
+  assert.equal(receive(next, event("item/agentMessage/delta", delta)).retry, undefined);
+  assert.equal(mergeTurn(next, { id: "a", status: "completed", items: [] }).retry, undefined);
+  const failed = receive(next, event("error", { error, willRetry: false }));
+  assert.equal(failed.retry, undefined);
+  assert.equal(receive(failed, event("item/agentMessage/delta", delta)).warning, error.message);
+});

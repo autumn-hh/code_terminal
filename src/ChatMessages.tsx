@@ -8,20 +8,26 @@ import rehypeHighlight from "rehype-highlight";
 import { copyTerminalText } from "./terminalClipboard";
 import { groupActivities, messageImages, partsText, questionReply, searchActivities, statusText, toolOutput, type AsyncQuestion, type Change, type Item, type Turn } from "./chatActivities";
 import "./chatMessages.css";
+import { ChatImageViewer } from "./ChatImageViewer";
 
 const ImageProject = createContext("");
 
 export function ChatImage({ path, alt = "图片", projectId }: { path: string; alt?: string; projectId?: string }) {
   const project = useContext(ImageProject);
   const id = projectId || project;
+  return <ImagePreview key={id + "\0" + path} id={id} path={path} alt={alt} thumbnail={!!projectId} />;
+}
+
+function ImagePreview({ id, path, alt, thumbnail }: { id: string; path: string; alt: string; thumbnail: boolean }) {
   const [src, setSrc] = useState("");
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState("");
+  const [authorize, setAuthorize] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   const inline = /^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(path);
   const remote = /^https?:\/\//i.test(path);
   useEffect(() => {
-    setSrc("");
-    setFailed(false);
     if (inline || remote || !id || !ref.current) return;
     let active = true;
     const observer = new IntersectionObserver(entries => {
@@ -29,14 +35,37 @@ export function ChatImage({ path, alt = "图片", projectId }: { path: string; a
       observer.disconnect();
       void hostInvoke<string>("codex_chat", { projectId: id, request: { action: "chatImage", path } })
         .then(data => { if (active) setSrc(data); })
-        .catch(() => { if (active) setFailed(true); });
+        .catch(reason => {
+          if (!active) return;
+          if (isTauri() && String(reason).includes("不在当前项目和上传目录内")) setAuthorize(true);
+          else setError(String(reason));
+        });
     }, { rootMargin: "240px" });
     observer.observe(ref.current);
     return () => { active = false; observer.disconnect(); };
   }, [id, path, inline, remote]);
-  if (remote) return <a href={path} target="_blank" rel="noreferrer">查看外部图片 · {alt}</a>;
+  async function loadLocal() {
+    setPending(true);
+    try {
+      setSrc(await invoke<string>("preview_local_image", { projectId: id, path }));
+      setAuthorize(false);
+      setError("");
+    } catch (reason) { setError(String(reason)); }
+    finally { setPending(false); }
+  }
+  const url = inline ? path : src;
+  const picture = url && !error && <img src={url} alt={alt} referrerPolicy="no-referrer"
+    onError={() => setError(remote ? "网络图片加载失败" : "图片损坏或无法解码")} />;
+  if (thumbnail) return <span ref={ref} className="chat-image" title={error || path}>{picture || alt}</span>;
   return <span ref={ref} className="chat-image" title={inline ? alt : path}>
-    {failed ? "图片不可用 · " + alt : inline || src ? <img src={inline ? path : src} alt={alt} onError={() => setFailed(true)} /> : alt}
+    {authorize && <><bdi>{path}</bdi> <button type="button" disabled={pending} onClick={loadLocal}>
+      {pending ? "等待授权…" : "预览本地图片"}</button></>}
+    {remote && !picture && <><button type="button" onClick={() => { setError(""); setSrc(path); }}>
+      加载网络图片 · <bdi>{path}</bdi></button> <a href={path} target="_blank" rel="noreferrer">打开链接</a></>}
+    {error && <span role="status"> {error} · {alt}</span>}
+    {picture ? <button type="button" className="chat-image-zoom" aria-label={"放大查看 " + alt}
+      onClick={() => setOpen(true)}>{picture}</button> : !error && !authorize && !remote && alt}
+    {open && <ChatImageViewer src={url} alt={alt} onClose={() => setOpen(false)} />}
   </span>;
 }
 
@@ -124,6 +153,7 @@ const markdownComponents: Components = {
 };
 
 function decodeImagePath(src: string) {
+  if (/^https?:\/\//i.test(src)) return src;
   try { return decodeURIComponent(src); } catch { return src; }
 }
 

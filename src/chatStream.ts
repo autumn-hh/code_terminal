@@ -64,6 +64,7 @@ export type ChatEvent = {
     summaryIndex?: number;
     requestId?: Prompt["id"];
     tokenUsage?: Usage;
+    willRetry?: boolean;
     error?: { message: string };
   };
 };
@@ -74,6 +75,7 @@ export type Stream = {
   active?: string;
   usage?: Usage;
   warning?: string;
+  retry?: { turnId?: string; message: string };
 };
 
 // A completion may omit items that have already arrived individually.
@@ -92,6 +94,7 @@ export function mergeTurn(state: Stream, turn: Turn): Stream {
     active: running ? turn.id : undefined,
     pending: running ? state.pending : [],
     warning: undefined,
+    retry: undefined,
   };
 }
 
@@ -107,7 +110,16 @@ export function receive(state: Stream, event: ChatEvent): Stream {
   if (method === "serverRequest/resolved")
     return { ...state, pending: state.pending.filter((q) => q.id !== p.requestId) };
   if (method === "thread/tokenUsage/updated") return validUsage(p.tokenUsage) ? { ...state, usage: p.tokenUsage } : state;
-  if (method === "error") return { ...state, warning: p.error?.message };
+  if (method === "error") {
+    const message = p.error?.message;
+    const attempt = message?.match(/^Reconnecting(?:\.{3}|…)\s*(\d+\s*\/\s*\d+)\b/i);
+    if (p.willRetry ?? !!attempt) {
+      if (p.turnId && state.active && p.turnId !== state.active) return state;
+      const text = attempt ? '正在重新连接 ' + attempt[1] : '正在自动重试';
+      return { ...state, retry: { turnId: p.turnId ?? state.active, message: text } };
+    }
+    return { ...state, warning: message, retry: undefined };
+  }
   if ((method === "turn/started" || method === "turn/completed") && p.turn) return mergeTurn(state, p.turn);
   if (!p.turnId || !method.startsWith("item/")) return state;
   const index = state.turns.findIndex((t) => t.id === p.turnId);
@@ -141,5 +153,6 @@ export function receive(state: Stream, event: ChatEvent): Stream {
   items[at < 0 ? items.length : at] = next;
   const turns = state.turns.slice();
   turns[index < 0 ? turns.length : index] = { ...turn, items };
-  return { ...state, turns };
+  const retry = state.retry?.turnId && state.retry.turnId !== p.turnId ? state.retry : undefined;
+  return { ...state, turns, retry };
 }
