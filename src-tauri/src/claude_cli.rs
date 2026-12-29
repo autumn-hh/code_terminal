@@ -195,6 +195,17 @@ pub(super) fn valid_options(provider: &str, model: &str, effort: &str) -> bool {
     }
 }
 
+fn claude_permissions(approval: &str) -> &'static [&'static str] {
+    match approval {
+        "room_full" => &["--permission-mode", "bypassPermissions", "--no-session-persistence"],
+        "yolo" => &["--permission-mode", "bypassPermissions"],
+        // dontAsk alone still permits tools approved by local settings.
+        "plan" => &["--permission-mode", "dontAsk", "--restricted", "--strict-mcp-config",
+            "--tools", "Read,Glob,Grep", "--no-session-persistence"],
+        _ => &["--permission-mode", "dontAsk"],
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     provider: &str,
@@ -209,7 +220,8 @@ pub(super) fn run(
     mut emit: impl FnMut(String),
 ) -> Result<String, String> {
     if !valid_options(provider, model, effort)
-        || !matches!(approval, "default" | "plan" | "auto_edit" | "yolo")
+        || !(matches!(approval, "default" | "plan" | "auto_edit" | "yolo")
+            || (provider == "claude" && approval == "room_full"))
     {
         return Err("无效的 CLI、模型或强度".into());
     }
@@ -251,10 +263,11 @@ pub(super) fn run(
             } else {
                 cmd.args(["--print", "--verbose", "--output-format", "stream-json"]);
             }
-            cmd.args(["--include-partial-messages", "--permission-mode", "dontAsk"]);
-            if provider == "claude" && approval == "plan" {
-                // dontAsk alone still permits tools approved by local settings.
-                cmd.args(["--restricted", "--strict-mcp-config", "--tools", "Read,Glob,Grep", "--no-session-persistence"]);
+            cmd.arg("--include-partial-messages");
+            if provider == "claude" {
+                cmd.args(claude_permissions(approval));
+            } else {
+                cmd.args(["--permission-mode", "dontAsk"]);
             }
         }
         cmd.args([
@@ -333,6 +346,9 @@ pub(super) fn run(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => {
+                if provider == "claude" && matches!(approval, "yolo" | "room_full") {
+                    return Err("Claude 提前退出，请检查工作台主机的登录、CLI 版本和策略是否允许 bypassPermissions，或切回默认权限重试。".into());
+                }
                 if provider == "gemini" {
                     return Err("Gemini CLI 提前退出，请在该项目终端运行 gemini，检查登录、工作区信任和 CLI 版本。".into());
                 }
@@ -348,6 +364,15 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_permission_flags_keep_room_sessions_ephemeral() {
+        assert_eq!(claude_permissions("default"), ["--permission-mode", "dontAsk"]);
+        assert_eq!(claude_permissions("yolo"), ["--permission-mode", "bypassPermissions"]);
+        assert_eq!(claude_permissions("room_full"), ["--permission-mode", "bypassPermissions", "--no-session-persistence"]);
+        assert!(claude_permissions("plan").contains(&"Read,Glob,Grep"));
+        assert!(claude_permissions("plan").contains(&"--no-session-persistence"));
+    }
 
     #[test]
     fn gemini_validates_model_before_spawning() {

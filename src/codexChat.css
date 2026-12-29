@@ -153,6 +153,10 @@
 .chat-picker-list button[aria-pressed=true] svg:last-child { color: var(--terminal-accent); }
 .chat-bottom .chat-latest { position: absolute; top: -38px; left: calc(50% - 17px); box-shadow: var(--ui-shadow); border: 1px solid var(--ui-line); }
 .chat-files button { background: var(--terminal-panel); flex: none; max-width: 200px; }
+.chat-image { display: block; max-width: 100%; min-height: 20px; }
+.chat-image img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; border-radius: 6px; }
+.chat-files .chat-image { flex: none; width: 30px; }
+.chat-files .chat-image img { width: 30px; height: 26px; }
 .chat-files span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
 .chat-meta, .chat-progress { color: var(--terminal-muted); font-size: 12px; text-align: center; overflow-wrap: anywhere; line-height: 1.5; }
 .chat-compose-bar {
@@ -175,6 +179,11 @@
 .chat-approval pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-approval input { padding: 8px; width: 100%; border-radius: 8px; border: 1px solid var(--terminal-border); color: inherit; background: var(--terminal-panel); }
 .chat-approval button { margin: 4px 6px 0 0; }
+.chat-questions legend { font-weight: 600; }
+.chat-questions label { display: flex; align-items: center; gap: 8px; padding: 7px; cursor: pointer; border-radius: 6px; }
+.chat-questions label:hover { background: var(--ui-hover); }
+.chat-questions label:has(:checked) { background: var(--ui-selected); }
+.chat-questions input[type=radio] { width: 16px; height: 16px; flex: none; accent-color: var(--terminal-accent); }
 .chat-error { color: color-mix(in srgb,#dc3545 70%,var(--terminal-fg)); }
 .chat-error button { color: var(--terminal-accent); }
 .chat-bottom:has(.chat-approval) .chat-editor { display: none; }

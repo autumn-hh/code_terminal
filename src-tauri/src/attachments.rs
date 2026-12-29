@@ -73,9 +73,50 @@ pub fn save_attachment(root: &Path, name: &str, bytes: &[u8]) -> Result<String, 
     })
 }
 
+pub fn chat_image(cwd: &Path, uploads: &Path, path: &str) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    let invalid = "图片不可用或不在当前项目和上传目录内";
+    #[cfg(windows)]
+    if path.replace('/', "\\").starts_with("\\\\") { return Err(invalid.into()); }
+    let file = cwd.join(path).canonicalize().map_err(|_| invalid)?;
+    if ![cwd, uploads].iter().any(|dir| dir.canonicalize().is_ok_and(|root| file.starts_with(root)))
+        || !file.is_file()
+    {
+        return Err(invalid.into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(file).map_err(|_| invalid)?.take(MAX_ATTACHMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes).map_err(|_| invalid)?;
+    if bytes.len() > MAX_ATTACHMENT_BYTES { return Err("图片超过 25 MB".into()); }
+    let mime = match bytes.as_slice() {
+        [137, 80, 78, 71, 13, 10, 26, 10, ..] => "png",
+        [255, 216, 255, ..] => "jpeg",
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
+        _ => return Err("不支持的图片格式".into()),
+    };
+    Ok(format!("data:image/{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_checks_roots_and_image_signature() {
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let uploads = root.join("uploads");
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let image = save_attachment(&uploads, "a.png", &[137,80,78,71,13,10,26,10]).unwrap();
+        assert!(chat_image(&project, &uploads, &image).unwrap().starts_with("data:image/png;base64,"));
+        fs::write(project.join("fake.png"), "text").unwrap();
+        assert!(chat_image(&project, &uploads, "fake.png").is_err());
+        fs::copy(image, root.join("outside.png")).unwrap();
+        assert!(chat_image(&project, &uploads, "../outside.png").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn names_cannot_escape_or_inject_terminal_syntax() {

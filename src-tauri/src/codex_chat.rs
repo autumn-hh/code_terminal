@@ -562,14 +562,18 @@ pub(crate) fn close_project(project_id: &str) {
     drop(removed);
 }
 
-pub(crate) fn chat_request(project_id: &str, cwd: &Path, request: Value) -> Response {
+pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request: Value) -> Response {
+    if request["action"] == "chatImage" {
+        let path = request["path"].as_str().ok_or("缺少图片路径")?;
+        return super::attachments::chat_image(cwd, uploads, path).map(Value::String);
+    }
     let cwd = cwd.to_str().ok_or("项目路径无效")?;
     let action = request["action"].as_str().ok_or("缺少对话操作")?;
     if matches!(action, "roomMemory" | "saveRoomMemory") {
         return room_memory::request(project_id, cwd, request);
     }
     if action == "claudeHistory" { return Ok(claude_history::list(cwd)); }
-    if action == "claudeModels" { return Ok(claude_history::models(cwd)); }
+    if action == "claudeModels" { return claude_history::models(cwd); }
     if action == "geminiHistory" { return Ok(gemini_history::list(cwd)); }
     if action == "geminiModels" { return Ok(gemini_history::models(cwd)); }
     if action == "providers" {
@@ -832,7 +836,7 @@ mod tests {
     #[ignore = "requires a locally installed Codex CLI"]
     fn real_model_catalog_without_thread() {
         let cwd = std::env::current_dir().unwrap();
-        let catalog = chat_request("catalog-test", &cwd, json!({"action":"modelCatalog"})).unwrap();
+        let catalog = chat_request("catalog-test", &cwd, &cwd, json!({"action":"modelCatalog"})).unwrap();
         assert!(!catalog["data"].as_array().unwrap().is_empty());
         assert!(!sessions().lock().unwrap().live.values().any(|s| s.project == "catalog-test"));
     }
@@ -871,6 +875,7 @@ mod tests {
         let call = |project: &str, action: &str| {
             chat_request(
                 project,
+                Path::new(cwd),
                 Path::new(cwd),
                 json!({"sessionId":sid,"action":action}),
             )

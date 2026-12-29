@@ -49,7 +49,8 @@ Windows 和 macOS 产物都由 `Release` 工作流上传到同一个 Release：`
 输入框下方的 CLI 选择器支持 Codex、Claude Code、DeepSeek Harness 和 Grok。使用运行工作台的主机上的登录与配置，首次使用先在该主机终端完成对应 CLI 登录。每个项目记住上次选择，各 CLI 的会话和强度独立。发送中请先等待结束或中断再切换。Web 使用服务端的 CLI。
 
 - Codex 连接后按模型列出支持的推理强度，侧栏历史属于 Codex。
-- Claude Code 可选默认模型、Sonnet、Opus、Haiku 和五档强度。Grok 使用默认模型，可选低、中、高。具体档位支持取决于模型。两者使用 dontAsk，需额外批准的操作会被拒绝，可在原生终端交互授权。
+- Claude Code 可选默认模型、Sonnet、Opus、Haiku 和五档强度。重新打开模型列表可刷新主机配置。普通对话默认使用 dontAsk，聊天室默认只读。两个输入框可分别选择 Claude 完全访问，允许 Claude 在工作台主机免审批执行命令和修改文件。聊天室的设置适用于本次讨论中所有 Claude 成员，切换讨论或修改成员时恢复只读。主机的 Claude CLI 必须支持并允许 bypassPermissions。
+- Grok 使用默认模型，可选低、中、高，使用 dontAsk，需额外批准的操作会被拒绝，可在原生终端交互授权。
 - DSH 使用 headless 只读模式，模型和强度跟随配置，任务结束后显示完整答复。
 - 三种新增 CLI 通过各自的会话编号续聊，工作台保留最近 100 轮显示记录。服务重启或会话过期后可在对应 CLI 中查找历史。
 

@@ -2,7 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mergeTurn, receive, restoreUsage } from "../.test-dist/chatStream.js";
 import { observeTurn } from "../.test-dist/chatPanes.js";
-import { groupActivities, searchActivities } from "../.test-dist/chatActivities.js";
+import { groupActivities, searchActivities, questionReply, messageImages } from "../.test-dist/chatActivities.js";
+
+test("uploaded paths and Codex image parts produce distinct previews", () => {
+  const path = "C:\\Users\\me\\AppData\\Local\\Temp\\code-terminal\\uploads\\1a40d2c2-704c-466e-8152-c2e781b1744d\\file-image.png";
+  const web = "/srv/data/uploads/1a40d2c2-704c-466e-8152-c2e781b1744d/file-image.jpg";
+  assert.deepEqual(messageImages([{ type: "text", text: "查看图片\n" + path + "\r\n" + web },
+    { type: "localImage", path }, { type: "image", url: "data:image/png;base64,AAAA" }]),
+    [path, web, "data:image/png;base64,AAAA"]);
+  assert.deepEqual(messageImages(["/private/data.png", path + ".txt"]), []);
+});
+
+test("async Codex questions preserve options and combine selected and free answers", () => {
+  const questions = [{ title: "哪种图片？", options: ["上传", "回复"] }, { title: "补充信息？", options: null }];
+  const item = { id: "q", type: "agentMessage", questions, text: "问题" };
+  const state = receive({ threadId: "t", turns: [], pending: [] }, {
+    method: "item/completed", params: { threadId: "t", turnId: "turn", item },
+  });
+  assert.deepEqual(state.turns[0].items[0].questions, questions);
+  assert.equal(questionReply(questions, ["上传"]), "");
+  assert.equal(questionReply(questions, ["上传", " 粘贴 "]), "哪种图片？\n上传\n\n补充信息？\n粘贴");
+});
 
 test("streamed tools stay together without swallowing visible replies or reasoning", () => {
   const cmd = {id:"1", type:"commandExecution"};
@@ -244,7 +264,7 @@ test("wall clock budget expires across a pause and disabled limits preserve old 
 });
 import { RoomSessions } from "../.test-dist/roomTransport.js";
 
-function discussionFixture(provider = "codex", search = () => []) {
+function discussionFixture(provider = "codex", search = () => [], full = false) {
   const room = createRoom([{ provider }, { provider }]);
   room.posts.push({ name: "我", text: "original topic" });
   room.members[0].rolePrompt = "design advice";
@@ -257,10 +277,11 @@ function discussionFixture(provider = "codex", search = () => []) {
     calls.push(r);
     if (r.action === "roomMemory") return search(r.query);
     if (r.action === "open") {
-      assert.equal(r.sandbox, "read-only");
+      const elevated = full && r.provider === "claude";
+      assert.equal(r.sandbox, elevated ? "danger-full-access" : "read-only");
       assert.equal(r.discussion, true);
       const id = String(calls.length);
-      return { sessionId: id, thread: { id }, sandbox: { type: "readOnly" } };
+      return { sessionId: id, thread: { id }, sandbox: { type: elevated ? "dangerFullAccess" : "readOnly" } };
     }
     if (r.action === "send") {
       if (fault) { const err = fault; fault = undefined; throw err; }
@@ -274,7 +295,7 @@ function discussionFixture(provider = "codex", search = () => []) {
       const params = { threadId: r.sessionId, turn: { ...turn, status: "completed", items } };
       return { cursor: r.after + 1, events: [{ method: "turn/completed", params }] };
     }
-  });
+  }, full);
   async function run(index, signal = new AbortController().signal, memories) {
     const member = room.members[index];
     const text = await pool.speak(room, member, { id: member.id, round: 1 }, signal, () => {}, memories);
@@ -282,6 +303,26 @@ function discussionFixture(provider = "codex", search = () => []) {
   }
   return { room, pool, run, requests: action => calls.filter(c => c.action === action), fail: e => { fault = e; } };
 }
+
+test("Claude full access stays local to Claude and requires host confirmation", async () => {
+  const { room, run, requests } = discussionFixture("claude", undefined, true);
+  room.members[0].provider = "codex";
+  await run(0);
+  await run(1);
+  const [codex, claude] = requests("send");
+  assert.match(codex.text, /只读讨论/);
+  assert.equal(codex.approvalMode, undefined);
+  assert.equal(claude.approvalMode, "yolo");
+  assert.match(claude.text, /完全访问/);
+  assert.doesNotMatch(claude.text, /只读限制|只读讨论/);
+  const actions = [];
+  const old = new RoomSessions("project", async (_, { request }) => {
+    actions.push(request.action);
+    return { sessionId: "old", sandbox: { type: "readOnly" } };
+  }, true);
+  await assert.rejects(old.speak(room, room.members[1], { id: "1", round: 1 }, new AbortController().signal, () => {}), /未确认/);
+  assert.deepEqual(actions, ["open", "close"]);
+});
 
 test("room shares one bounded lookup across the first batch, retries and fresh sessions", async () => {
   const rows = Array.from({length: 6}, (_, i) => ({ id: "mem_" + i, title: "note-" + i,

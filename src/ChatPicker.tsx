@@ -80,7 +80,7 @@ export function ChatPicker({
   ]);
   const keyword = query.trim().toLowerCase();
   const results = choices.filter(item => item.label.toLowerCase().includes(keyword) ||
-    (project && item.detail?.toLowerCase().includes(keyword)));
+    ((project || kind === "model") && item.detail?.toLowerCase().includes(keyword)));
   function choose(option: Choice) {
     if (option.disabled || loading) return;
     onChange(option.value);

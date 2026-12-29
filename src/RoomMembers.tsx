@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowUp, Box, ChevronRight, Crown, Plus, X } from "lucide-react";
 import { ChatPicker } from "./ChatPicker";
+import { useClaudeModels } from "./useClaudeModels";
 import { RoomRole } from "./RoomRole";
 import { builtin, builtins, parseRoles, type Role } from "./roomRoles";
 import { brands, invalidName, rolePromptFor, type Member } from "./roomLogic";
@@ -45,7 +46,7 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
     const rows = cached(base + ".catalog");
     return Array.isArray(rows) ? rows.filter(m => typeof m?.model === "string") : [];
   });
-  const [labels, setLabels] = useState<Record<string, string>>(() => cached(base + ".claude.labels") || {});
+  const { labels, refresh: refreshClaude, failed: claudeFailed } = useClaudeModels(projectId, !!installed?.includes("claude"));
   const [gemini, setGemini] = useState<string[]>(() => {
     const rows = cached(base + ".gemini.catalog");
     return Array.isArray(rows) ? rows.filter(m => typeof m === "string") : [];
@@ -62,7 +63,6 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
       setInstalled(available);
       onDetected(available);
       if (available.includes("codex")) load<{data: Catalog}>("codex", "modelCatalog", r => setCodex(r.data));
-      if (available.includes("claude")) load<Record<string,string>>("claude", "claudeModels", setLabels);
       if (available.includes("gemini")) load<string[]>("gemini", "geminiModels", setGemini);
     }), 0);
     return () => { active = false; window.clearTimeout(timer); };
@@ -143,7 +143,9 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
               }} />
             <ChatPicker kind="model" label="模型" icon={<Box size={14} />} value={m.model} caption={label(m.model)}
               disabled={disabled || missing || (!options.length && !m.model)} searchable
-              choices={[...new Set(["", ...options, m.model])].map(value => ({ value, label: label(value) }))}
+              onOpen={m.provider === "claude" ? refreshClaude : undefined}
+              choices={[...new Set(["", ...options, m.model])].map(value => ({ value, label: label(value),
+                detail: m.provider === "claude" && value && labels[value] ? value : undefined }))}
               onChange={model => update({ model })} />
           </div>
           <RoomRole member={m} disabled={disabled} custom={custom ?? []} onCustom={saveRoles} onChange={update} />
@@ -163,5 +165,6 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
       </div>;
     })}
     {error && <small role="status">{error}</small>}
+    {claudeFailed && <small role="status">Claude 模型刷新失败，重新打开模型列表可重试</small>}
   </aside>;
 }

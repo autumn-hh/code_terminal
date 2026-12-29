@@ -26,7 +26,7 @@ fn project_dir(cwd: &str) -> Option<PathBuf> {
     Some(config_dir()?.join("projects").join(key))
 }
 
-pub(super) fn models(cwd: &str) -> Value {
+pub(super) fn models(cwd: &str) -> Response {
     let mut settings = json!({"env":{}});
     for path in [
         config_dir().map(|p| p.join("settings.json")),
@@ -36,12 +36,13 @@ pub(super) fn models(cwd: &str) -> Value {
     .into_iter()
     .flatten()
     {
-        let Ok(raw) = fs::read_to_string(path) else {
-            continue;
+        let raw = match fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("无法读取 Claude 模型配置".into()),
         };
-        let Ok(v) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
-            continue;
-        };
+        let v = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}'))
+            .map_err(|_| "Claude 模型配置格式错误")?;
         if v["model"].is_string() {
             settings["model"] = v["model"].clone();
         }
@@ -55,7 +56,9 @@ pub(super) fn models(cwd: &str) -> Value {
     let get = |key: &str| {
         env::var(key)
             .ok()
+            .filter(|s| !s.trim().is_empty())
             .or_else(|| settings["env"][key].as_str().map(String::from))
+            .filter(|s| !s.trim().is_empty())
     };
     let mut labels = json!({});
     for alias in ["opus", "sonnet", "haiku"] {
@@ -68,7 +71,16 @@ pub(super) fn models(cwd: &str) -> Value {
     {
         labels[""] = labels.get(&id).cloned().unwrap_or(json!(id));
     }
-    labels
+    Ok(labels)
+}
+
+fn history_alias(labels: &Value, model: &str) -> &'static str {
+    let aliases = ["opus", "sonnet", "haiku"];
+    aliases.into_iter().find(|a| labels[*a] == model || model == *a)
+        .or_else(|| aliases.into_iter().find(|a| {
+            labels[*a].is_null() && model.starts_with("claude-") && model.split('-').any(|part| part == *a)
+        }))
+        .unwrap_or("")
 }
 
 fn transcript(
@@ -207,17 +219,22 @@ pub(super) fn restore(cwd: &str, id: &str) -> Response {
         .join(format!("{id}.jsonl"));
     let (_, turns, model) =
         transcript(&path, cwd, id, false).ok_or("未找到当前项目的 Claude 会话")?;
-    let labels = models(cwd);
-    let alias = ["opus", "sonnet", "haiku"]
-        .into_iter()
-        .find(|a| labels[*a] == model)
-        .unwrap_or("");
+    let alias = history_alias(&models(cwd).unwrap_or_default(), &model);
     Ok(json!({"turns":turns,"model":alias}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_claude_model_when_aliases_are_implicit() {
+        assert_eq!(history_alias(&json!({}), "claude-sonnet-4-5"), "sonnet");
+        assert_eq!(history_alias(&json!({}), "claude-3-5-haiku-20241022"), "haiku");
+        assert_eq!(history_alias(&json!({"opus":"custom"}), "custom"), "opus");
+        assert_eq!(history_alias(&json!({"opus":"custom"}), "claude-opus-4"), "");
+        assert_eq!(history_alias(&json!({}), "unknown"), "");
+    }
 
     #[test]
     fn history_filters_project_and_tool_output() {
@@ -255,7 +272,7 @@ mod tests {
         let snapshot = restore(cwd, id).unwrap();
         assert!(!snapshot["turns"].as_array().unwrap().is_empty());
         for name in ["sonnet", "opus", "haiku"] {
-            assert!(models(cwd)[name].is_string());
+            assert!(models(cwd).unwrap()[name].is_string());
         }
     }
 }

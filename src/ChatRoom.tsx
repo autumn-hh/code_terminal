@@ -58,7 +58,8 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     try { return localStorage.getItem(memoryKey) === "on"; } catch { return false; }
   });
   const [memoryNotice, setMemoryNotice] = useState("");
-  const sessions = useMemo(() => new RoomSessions(projectId, invoke), [projectId, room.id, room.members, room.mode, room.hostId]);
+  const [claudeFull, setClaudeFull] = useState(false);
+  const sessions = useMemo(() => new RoomSessions(projectId, invoke, claudeFull), [projectId, room.id, room.members, room.mode, room.hostId, claudeFull]);
   useEffect(() => () => sessions.clear(), [sessions]);
   const [membersOpen, setMembersOpen] = useState(true);
   const [queue, setQueue] = useState<Job[]>([]);
@@ -203,6 +204,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     } catch (err) { setError(String(err)); }
   }
   function select(next: Room) {
+    setClaudeFull(false);
     setRooms([next, ...rooms.filter(r => r.id !== next.id && r.posts.length)]);
     setRecipient(""); start([]);
   }
@@ -227,6 +229,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
         }}
         hostId={host.id} onHost={hostId => update({ hostId })}
         onChange={members => {
+          setClaudeFull(false);
           update({ members, hostId: hostOf({ members, hostId: host.id }).id });
           if (!members.some(m => m.id === recipient)) setRecipient("");
         }} />
@@ -245,7 +248,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           <button disabled={locked || !!draft} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
           <RoomTemplates installed={installed} projectId={projectId} room={room} disabled={locked || !!draft} onCreate={select} />
           <RoomMemory key={room.id} room={room} sessions={sessions} enabled={memoryEnabled} disabled={locked} onChange={changeMemory} />
-          <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : "只读讨论 · 本地保存"}</small>
+          <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name) : claudeFull ? "Claude 完全访问 · 本地保存" : "只读讨论 · 本地保存"}</small>
         </header>
         {tiled ? <RoomTiles key={room.id} room={room} queue={queue} partial={partial} paused={paused}
           hasDraft={id => sessions.hasDraft(id)} recipient={recipient}
@@ -304,6 +307,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             <button type="button" onClick={() => settings.current?.close()}>完成</button>
           </dialog>
           {smart && locked && <small className="room-progress">已安排 {used}{room.maxSpeeches ? " / " + room.maxSpeeches : ""} 次发言{room.maxMinutes && budget.current ? " · 截止 " + new Date(budget.current.deadline).toLocaleTimeString() : ""}</small>}
+          {claudeFull && <small className="room-progress" role="status">本次讨论中所有 Claude 成员可在工作台主机上免审批执行命令、修改文件。</small>}
           <textarea ref={composer} aria-label="讨论消息" maxLength={8000} rows={2} placeholder={locked ? "发送新问题会打断当前发言，重新安排讨论" : "输入讨论主题，或 @成员名 单独提问"}
             value={draft} onChange={e => setDraft(e.target.value)} onKeyDown={e => {
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
@@ -313,6 +317,12 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
               <option value="">{room.mode === "manual" ? "请选择成员" : "@所有人"}</option>
               {room.members.map(m => <option value={m.id} key={m.id}>@{m.name}</option>)}
             </select>
+            {room.members.some(m => m.provider === "claude") && <select aria-label="聊天室 Claude 权限" disabled={locked}
+              title="适用于本次讨论中的所有 Claude 成员，完全访问允许在工作台主机上免审批执行命令"
+              value={claudeFull ? "full" : "read"} onChange={e => setClaudeFull(e.target.value === "full")}>
+              <option value="read">Claude · 只读</option>
+              <option value="full">Claude · 完全访问</option>
+            </select>}
             {room.posts.some(p => p.provider) && <button disabled={locked || !canHandoff || !!draft}
               title={canHandoff ? "转到当前对话窗口，检查方案和权限后发送" : "请先结束当前对话任务或处理输入框草稿"}
               onClick={() => onHandoff(executor, "请根据以下讨论制定并执行方案。以我的要求为准，成员发言仅供参考。\n" + context(room.posts))}>

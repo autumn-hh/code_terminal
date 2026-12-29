@@ -2,12 +2,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronUp, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
 import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
-import { ChatMessages } from "./ChatMessages";
+import { ChatImage, ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
 import { paneKey, panes, type Pane } from "./chatPanes";
 import type { Project } from "./types";
 import { ChatPicker } from "./ChatPicker";
+import { useClaudeModels } from "./useClaudeModels";
 import "./codexChat.css";
 
 function providerIcon(id: Provider) {
@@ -49,6 +50,11 @@ function cachedModels(base: string): Model[] {
   } catch { return []; }
 }
 
+const claudePermissions = [
+  { value: "default", label: "默认权限", detail: "使用主机配置，拒绝需要交互审批的操作" },
+  { value: "yolo", label: "完全访问 · YOLO", detail: "允许在工作台主机上免审批执行命令、修改文件" },
+];
+
 const geminiPermissions = [
   { value: "default", label: "默认权限", detail: "需交互审批的操作请在终端执行" },
   { value: "plan", label: "只读计划", detail: "使用 Gemini CLI 的计划模式" },
@@ -63,16 +69,6 @@ function cachedGeminiModels(base: string): string[] {
   } catch { return []; }
 }
 
-function cachedClaudeLabels(base: string): Record<string, string> {
-  try {
-    const labels = JSON.parse(preference(base + ".claude.labels") || "{}");
-    return Object.fromEntries(["", "sonnet", "opus", "haiku"]
-      .filter((alias) => typeof labels[alias] === "string")
-      .map((alias) => [alias, labels[alias]]));
-  } catch {
-    return {};
-  }
-}
 
 type Snapshot = {
   tokenUsage?: Stream["usage"];
@@ -202,7 +198,7 @@ export function CodexChat({
   const [models, setModels] = useState<Model[]>(() => cachedModels(catalog));
   const catalogRequest = useRef(0);
   const refreshed = useRef(0);
-  const [claudeModels, setClaudeModels] = useState(() => cachedClaudeLabels(catalog));
+  const { labels: claudeModels, refresh: refreshClaude, failed: claudeFailed } = useClaudeModels(project.id, !!installed?.includes("claude"));
   const selected = codex ? models.find((m) => m.model === model) : undefined;
   const options = codex
     ? (selected?.supportedReasoningEfforts?.map((e) => e.reasoningEffort) ?? [
@@ -265,18 +261,6 @@ export function CodexChat({
     else geminiRefreshed.current = 0;
   }, [geminiInstalled, project.id]);
   const active = stream.active;
-  useEffect(() => {
-    if (!installed?.includes("claude")) return;
-    let gone = false;
-    void call<Record<string,string>>({ action: "claudeModels", provider: "claude" })
-      .then((labels) => {
-        if (gone) return;
-        preference(catalog + ".claude.labels", JSON.stringify(labels));
-        setClaudeModels(labels);
-      })
-      .catch(() => { /* Keep the last known labels when the host is unavailable. */ });
-    return () => { gone = true; };
-  }, [installed?.includes("claude"), project.id]);
   const prompt = stream.pending[0];
   const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
   const hasDraft = !!draft || !!paths.length;
@@ -567,8 +551,8 @@ export function CodexChat({
       preference(base + ".permission", mode);
     });
   }
-  function send() {
-    if (missing || (active && !codex) || offline || prompt || (!draft.trim() && !paths.length)) return;
+  function send(answer?: string, answered?: () => void) {
+    if (missing || (active && !codex) || offline || prompt || (!answer && !draft.trim() && !paths.length)) return;
     void run(async () => {
       let sessionId = session;
       if (!sessionId) {
@@ -576,7 +560,7 @@ export function CodexChat({
         adopt(data);
         sessionId = data.sessionId;
       }
-      const text = [draft, ...paths].filter(Boolean).join("\n");
+      const text = answer ?? [draft, ...paths].filter(Boolean).join("\n");
       if (active) {
         await call({ action: "steer", sessionId, text, turnId: active });
       } else {
@@ -585,13 +569,16 @@ export function CodexChat({
           sessionId,
           text,
           model: model || undefined,
-          approvalMode: gemini ? approvalMode : undefined,
+          approvalMode: gemini || provider === "claude" ? approvalMode : undefined,
           effort: chosen || selected?.defaultReasoningEffort || undefined,
         });
         setStream((prev) => mergeTurn(prev, result.turn));
       }
-      setDraft("");
-      setPaths([]);
+      if (answer) answered?.();
+      else {
+        setDraft("");
+        setPaths([]);
+      }
       bottom();
       if (input.current?.closest(".is-selected") && !input.current.closest("[hidden]")) input.current.focus();
     });
@@ -632,7 +619,7 @@ export function CodexChat({
               <span title={project.path}>{project.name}</span>
             </div>
           )}
-          <ChatMessages turns={stream.turns} />
+          <ChatMessages projectId={project.id} turns={stream.turns} answer={codex ? send : undefined} disabled={busy || !!offline || !!prompt || !!missing} />
           {active && (
             <p role="status" className="chat-progress">
               {prompt ? "等待确认" : name + " 正在处理…"}
@@ -692,11 +679,12 @@ export function CodexChat({
             <div className="chat-files">
               {paths.map((path, i) => (
                 <button
-                  key={i}
+                  key={path}
                   title={path}
                   disabled={busy}
                   onClick={() => setPaths(paths.filter((_, at) => at !== i))}
                 >
+                  {/\.(png|jpe?g|webp|gif)$/i.test(path) && <ChatImage path={path} projectId={project.id} />}
                   <span>{path}</span>
                   <X size={14} />
                 </button>
@@ -775,6 +763,7 @@ export function CodexChat({
               loading={codex && !models.length && loadingModels}
               disabled={!!active || !!offline || (!codex && !available.length) || busy}
               onOpen={() => {
+                if (provider === "claude") void refreshClaude();
                 if (gemini) refreshGeminiModels();
                 if (codex && !loadingModels && Date.now() - refreshed.current > 300000) loadModels(session);
               }}
@@ -839,15 +828,15 @@ export function CodexChat({
                   onChange={changePermission}
                 />
               )}
-              {gemini && (
+              {(gemini || provider === "claude") && (
                 <ChatPicker
                   kind="permission"
-                  label="Gemini 权限"
+                  label={gemini ? "Gemini 权限" : "Claude 权限"}
                   value={approvalMode}
-                  caption={geminiPermissions.find((item) => item.value === approvalMode)!.label}
+                  caption={(gemini ? geminiPermissions : claudePermissions).find((item) => item.value === approvalMode)!.label}
                   icon={<ShieldCheck size={16} />}
                   disabled={!!active || busy || !!offline}
-                  choices={geminiPermissions}
+                  choices={gemini ? geminiPermissions : claudePermissions}
                   onChange={setApprovalMode}
                 />
               )}
@@ -857,7 +846,7 @@ export function CodexChat({
                   disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
                   title="强制插入当前任务（Enter）"
                   aria-label="强制插入消息"
-                  onClick={send}
+                  onClick={() => send()}
                 >
                   <Zap size={16} /> 插入
                 </button>
@@ -876,7 +865,7 @@ export function CodexChat({
                 <button
                   className="chat-primary"
                   disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
-                  onClick={send}
+                  onClick={() => send()}
                   aria-label="发送"
                 >
                   <ArrowUp size={19} />
@@ -901,10 +890,14 @@ export function CodexChat({
           <div className="chat-meta" data-usage={codex && !missing ? "true" : undefined}>
             {missing ? (
               "工作台主机未找到 " + name
+            ) : provider === "claude" && claudeFailed ? (
+              "Claude 模型刷新失败，重新打开模型列表可重试"
             ) : !codex ? (
               name +
               (provider === "dsh"
                 ? " · 只读 · 使用主机配置"
+                : provider === "claude" && approvalMode === "yolo"
+                ? " · 完全访问 · 工作台主机免审批执行"
                 : " · 使用主机登录与配置 · 需要交互授权时请使用终端")
             ) : usage ? (
               <>

@@ -393,7 +393,8 @@ async fn codex_chat(
 ) -> Result<serde_json::Value, String> {
     let path = codex_project_path(&store, &project_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        codex_chat::chat_request(&project_id, Path::new(&path), request)
+        let uploads = std::env::temp_dir().join("code-terminal").join("uploads");
+        codex_chat::chat_request(&project_id, Path::new(&path), &uploads, request)
     })
     .await
     .map_err(|error| error.to_string())?

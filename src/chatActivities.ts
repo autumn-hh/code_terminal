@@ -1,7 +1,25 @@
 // Only fields displayed by the client. New app-server item types are ignored.
-type TextPart = { type: string; text?: string; path?: string; name?: string };
+type TextPart = { type: string; text?: string; path?: string; name?: string; url?: string };
+
+export function messageImages(parts?: TextPart[] | string[]) {
+  const images = new Set<string>();
+  for (const part of parts ?? []) {
+    if (typeof part !== "string" && (part.type === "image" || part.type === "localImage")) {
+      const path = part.path || part.url;
+      if (path) images.add(path);
+      continue;
+    }
+    for (const line of (typeof part === "string" ? part : part.text || "").split(/\r?\n/)) {
+      if (/^(?:[a-z]:[\\/]|\/).*?[\\/]uploads[\\/][\da-f-]{36}[\\/]file-[^\\/]+\.(?:png|jpe?g|gif|webp)$/i.test(line.trim())) images.add(line.trim());
+    }
+  }
+  return [...images];
+}
 export type Change = { path: string; diff: string; kind: { type: string; move_path?: string | null } };
 export type Item = {
+  path?: string;
+  savedPath?: string;
+  questions?: AsyncQuestion[] | null;
   id: string;
   type: string;
   status?: string;
@@ -16,7 +34,7 @@ export type Item = {
   tool?: string;
   name?: string;
   arguments?: unknown;
-  result?: { content?: TextPart[]; structuredContent?: unknown } | null;
+  result?: string | { content?: TextPart[]; structuredContent?: unknown } | null;
   error?: { message?: string } | null;
   contentItems?: TextPart[] | null;
   output?: string | TextPart[];
@@ -27,6 +45,13 @@ export type Item = {
 };
 
 export type Turn = { id: string; items: Item[]; status: string; error?: { message?: string } | null };
+
+export type AsyncQuestion = { title: string; options?: string[] | null };
+
+export function questionReply(questions: AsyncQuestion[], answers: string[]) {
+  if (questions.some((_, i) => !answers[i]?.trim())) return "";
+  return questions.map((q, i) => q.title + "\n" + answers[i].trim()).join("\n\n");
+}
 
 export function partsText(parts?: TextPart[] | string[] | null) {
   return (
@@ -66,6 +91,7 @@ export function groupActivities(items: Item[]) {
 }
 
 export function toolOutput(item: Item) {
+  if (typeof item.result === "string") return item.error?.message || item.result;
   const result = typeof item.output === "string" ? item.output
     : partsText(item.output ?? item.contentItems ?? item.result?.content);
   return item.error?.message || result || JSON.stringify(item.result?.structuredContent, null, 2)

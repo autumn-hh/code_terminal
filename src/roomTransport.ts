@@ -20,7 +20,7 @@ export class RoomSessions {
   private memory?: { topic: Post; result: Promise<ProjectMemory[] | null> };
   get draftCount() { return this.drafts.size; }
   hasDraft(memberId: string) { return this.drafts.has(memberId); }
-  constructor(private projectId: string, private invoke: Invoke) {}
+  constructor(private projectId: string, private invoke: Invoke, private readonly claudeFull = false) {}
 
   clear() {
     this.memory = undefined;
@@ -105,6 +105,7 @@ export class RoomSessions {
   async speak(room: Room, member: Member, job: Job, signal: AbortSignal,
     onText: (full: string) => void, memories?: ProjectMemory[]): Promise<string> {
     const provider = member.provider;
+    const full = provider === "claude" && this.claudeFull;
     const model = member.model || undefined;
     const call = <T>(action: string, args: object) => this.invoke<T>("codex_chat", {
       projectId: this.projectId, request: { provider, action, ...args },
@@ -116,11 +117,12 @@ export class RoomSessions {
     let session = this.idle.get(member.id);
     this.idle.delete(member.id);
     const open = async (): Promise<Session> => {
-      const opened = await call<Snapshot>("open", { sandbox: "read-only", model, discussion: true });
+      const opened = await call<Snapshot>("open", { sandbox: full ? "danger-full-access" : "read-only", model, discussion: true });
       const { sessionId } = opened;
       const close = async () => { await call("close", { sessionId }).catch(() => {}); };
-      if (opened.sandbox.type !== "readOnly") {
+      if (opened.sandbox.type !== (full ? "dangerFullAccess" : "readOnly")) {
         await close();
+        if (full) throw new Error("工作台主机未确认 Claude 完全访问，请更新该主机的工作台服务或切回只读。");
         throw new Error("未能开启只读讨论，请检查 CLI 版本。");
       }
       return { sessionId, threadId: opened.thread.id, cursor: opened.cursor ?? 0, seen: 0, close };
@@ -128,8 +130,8 @@ export class RoomSessions {
     const send = (target: Session) => {
       check();
       return call<{ turn: Turn }>("send", {
-        sessionId: target.sessionId, text: promptFor(room, member, job, target.seen, memories), model,
-        discussion: true, approvalMode: provider === "gemini" ? "plan" : undefined,
+        sessionId: target.sessionId, text: promptFor(room, member, job, target.seen, memories, full), model,
+        discussion: true, approvalMode: full ? "yolo" : provider === "gemini" ? "plan" : undefined,
       });
     };
     let active: string | undefined;
@@ -165,7 +167,7 @@ export class RoomSessions {
           after = batch.cursor;
         }
         check();
-        if (state.pending.length) throw new Error("该成员请求额外权限，已停止本次只读发言。");
+        if (state.pending.length) throw new Error("该成员请求额外权限，已停止本次发言。");
         const current = state.turns.find(t => t.id === turn.id);
         if (!current) throw new Error("无法恢复成员发言，请重试。");
         const reply = current.items.filter(i => i.type === "agentMessage").map(i => i.text).join("\n\n");
@@ -177,7 +179,7 @@ export class RoomSessions {
           active = undefined;
           if (current.status !== "completed") throw new Error(current.error?.message || state.warning || "成员发言中断");
           if (!reply.trim()) throw new Error("成员没有返回内容。");
-          // Claude read-only print sessions use --no-session-persistence.
+          // Claude room sessions use --no-session-persistence in both modes.
           if (provider !== "claude") {
             session.cursor = after;
             // Concurrent answers can be published in any position after the shared snapshot.

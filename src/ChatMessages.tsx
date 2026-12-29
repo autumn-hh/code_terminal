@@ -1,12 +1,44 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Brain, Check, ChevronRight, Copy, FileCode, ListChecks, Search, Terminal, Wrench, X } from "lucide-react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
+import { invoke as hostInvoke } from "./tauriRuntime";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { copyTerminalText } from "./terminalClipboard";
-import { groupActivities, partsText, searchActivities, statusText, toolOutput, type Change, type Item, type Turn } from "./chatActivities";
+import { groupActivities, messageImages, partsText, questionReply, searchActivities, statusText, toolOutput, type AsyncQuestion, type Change, type Item, type Turn } from "./chatActivities";
 import "./chatMessages.css";
+
+const ImageProject = createContext("");
+
+export function ChatImage({ path, alt = "图片", projectId }: { path: string; alt?: string; projectId?: string }) {
+  const project = useContext(ImageProject);
+  const id = projectId || project;
+  const [src, setSrc] = useState("");
+  const [failed, setFailed] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  const inline = /^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(path);
+  const remote = /^https?:\/\//i.test(path);
+  useEffect(() => {
+    setSrc("");
+    setFailed(false);
+    if (inline || remote || !id || !ref.current) return;
+    let active = true;
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(e => e.isIntersecting)) return;
+      observer.disconnect();
+      void hostInvoke<string>("codex_chat", { projectId: id, request: { action: "chatImage", path } })
+        .then(data => { if (active) setSrc(data); })
+        .catch(() => { if (active) setFailed(true); });
+    }, { rootMargin: "240px" });
+    observer.observe(ref.current);
+    return () => { active = false; observer.disconnect(); };
+  }, [id, path, inline, remote]);
+  if (remote) return <a href={path} target="_blank" rel="noreferrer">查看外部图片 · {alt}</a>;
+  return <span ref={ref} className="chat-image" title={inline ? alt : path}>
+    {failed ? "图片不可用 · " + alt : inline || src ? <img src={inline ? path : src} alt={alt} onError={() => setFailed(true)} /> : alt}
+  </span>;
+}
 
 function CopyButton({ text, label }: { text: () => string; label: string }) {
   const [state, setState] = useState<"ready" | "done" | "failed">("ready");
@@ -66,7 +98,7 @@ const markdownComponents: Components = {
       <table>{children}</table>
     </div>
   ),
-  img: ({ alt }) => <span>〔图片{alt ? " · " + alt : ""}〕</span>,
+  img: ({ src, alt }) => src ? <ChatImage path={decodeImagePath(src)} alt={alt || "图片"} /> : <span>{alt || "图片"}</span>,
   a: ({ href, children }) =>
     href && /^https?:\/\//i.test(href) ? (
       <a
@@ -91,11 +123,16 @@ const markdownComponents: Components = {
     ),
 };
 
+function decodeImagePath(src: string) {
+  try { return decodeURIComponent(src); } catch { return src; }
+}
+
 export const MessageBody = memo(function MessageBody({ text }: { text: string }) {
   return (
     <div className="chat-markdown">
       <Markdown
         skipHtml
+        urlTransform={(url, key) => key === "src" && /^(?:[a-z]:[\\/]|data:image\/(?:png|jpeg|gif|webp);base64,)/i.test(url) ? url : defaultUrlTransform(url)}
         components={markdownComponents}
         remarkPlugins={[remarkGfm]}
         rehypePlugins={text.length < 80000 ? [rehypeHighlight] : []}
@@ -167,16 +204,26 @@ function ToolResult({ item }: { item: Item }) {
 
 const Message = memo(function Message({ item, children }: { item: Item; children?: ReactNode }) {
   switch (item.type) {
+    case "imageView":
+      return item.path ? <ChatImage path={item.path} /> : null;
+    case "imageGeneration": {
+      const path = typeof item.result === "string" && item.result
+        ? (item.result.startsWith("data:") ? item.result : "data:image/png;base64," + item.result)
+        : item.savedPath;
+      return path ? <ChatImage path={path} alt="生成的图片" /> : null;
+    }
     case "userMessage":
     case "agentMessage": {
       const user = item.type === "userMessage";
-      const text = user ? partsText(item.content) : item.text;
-      if (!text) return null;
+      const text = user ? partsText(item.content?.filter(part => typeof part === "string" || part.type !== "image" || !part.url) as Item["content"]) : item.text;
+      const images = user ? messageImages(item.content) : [];
+      if (!text && !images.length) return null;
       return (
         <article className={user ? "chat-question" : "chat-answer"} aria-label={user ? "你" : "助手"}>
-          {user ? <div>{text}</div> : <MessageBody text={text} />}
+          {user ? <div>{text?.split("\n").filter(line => !images.includes(line.trim())).join("\n")}
+            {images.map((path, index) => <ChatImage key={index} path={path} />)}</div> : <MessageBody text={text ?? ""} />}
           <footer>
-            <CopyButton text={() => text} label="复制消息" />
+            <CopyButton text={() => text ?? ""} label="复制消息" />
             {item.completedAtMs != null && (
               <time>
                 {new Date(item.completedAtMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -275,13 +322,48 @@ function ToolGroup({ items, running }: { items: Item[]; running: boolean }) {
   );
 }
 
-function turnMessages(turn: Turn) {
+type Answer = (text: string, onSuccess: () => void) => void;
+
+function QuestionForm({ questions, answer, disabled }: { questions: AsyncQuestion[]; answer: Answer; disabled?: boolean }) {
+  const [values, setValues] = useState<string[]>([]);
+  const [sent, setSent] = useState(false);
+  const [selected, setSelected] = useState<Record<number, number>>({});
+  const text = questionReply(questions, values);
+  function choose(i: number, value: string, option = -1) {
+    setSelected(old => ({ ...old, [i]: option }));
+    const next = values.slice();
+    next[i] = value;
+    setValues(next);
+  }
+  if (sent) return <div className="chat-event" role="status">已提交回答<pre>{text}</pre></div>;
+  return <form className="chat-approval chat-questions" onSubmit={event => {
+    event.preventDefault();
+    if (text && !disabled) answer(text, () => setSent(true));
+  }}>
+    {questions.map((q, i) => <fieldset key={i} disabled={disabled}>
+      <legend>{q.title}</legend>
+      {q.options?.map((option, j) => <label key={j}>
+        <input type="radio" name={"answer-" + i} checked={selected[i] === j} onChange={() => choose(i, option, j)} />
+        {option}
+      </label>)}
+      <input aria-label={q.title + " 自填回答"} placeholder="也可以直接填写回答" value={selected[i] >= 0 ? "" : values[i] ?? ""}
+        onChange={e => choose(i, e.target.value)} />
+    </fieldset>)}
+    <button className="chat-primary" disabled={!text || disabled}>提交回答</button>
+  </form>;
+}
+
+function turnMessages(turn: Turn, answer?: Answer, disabled?: boolean) {
   const rows = groupActivities(turn.items);
   const running = turn.status === "inProgress";
   const messages: ReactNode[] = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     const next = rows[i + 1];
+    if (!Array.isArray(row) && row.type === "agentMessage" && row.questions?.length && answer) {
+      messages.push(<QuestionForm key={row.id} questions={row.questions} answer={answer} disabled={disabled} />);
+      continue;
+    }
     if (Array.isArray(row)) {
       messages.push(<ToolGroup key={row[0].id} items={row} running={running} />);
     } else if (row.type === "agentMessage" && row.text && Array.isArray(next)) {
@@ -298,12 +380,13 @@ function turnMessages(turn: Turn) {
   return messages;
 }
 
-export function ChatMessages({ turns }: { turns: Turn[] }) {
+export function ChatMessages({ turns, answer, disabled, projectId }: { turns: Turn[]; answer?: Answer; disabled?: boolean; projectId: string }) {
   return (
+    <ImageProject.Provider value={projectId}>
     <div className="chat-messages">
       {turns.map((turn) => (
         <section key={turn.id} className="chat-turn">
-          {turnMessages(turn)}
+          {turnMessages(turn, turn === turns[turns.length - 1] && !["failed", "interrupted"].includes(turn.status) ? answer : undefined, disabled)}
           {turn.status === "interrupted" && <p className="chat-event">已中断</p>}
           {turn.status === "failed" && (
             <p className="chat-event" role="alert">
@@ -313,5 +396,6 @@ export function ChatMessages({ turns }: { turns: Turn[] }) {
         </section>
       ))}
     </div>
+    </ImageProject.Provider>
   );
 }

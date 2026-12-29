@@ -896,7 +896,8 @@ async fn codex_chat(
         ) {
             terminal_lifecycle::check_task_capacity().map_err(ApiError::busy)?;
         }
-        codex_chat::chat_request(&project_id, Path::new(&path), request)
+        let uploads = state.config.state_file.parent().unwrap_or(Path::new(".")).join("uploads");
+        codex_chat::chat_request(&project_id, Path::new(&path), &uploads, request)
             .map(Json)
             .map_err(ApiError::bad_request)
     })
