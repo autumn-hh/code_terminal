@@ -2048,8 +2048,8 @@ export function App() {
                 <span>{terminalAppearance.fontSize}px · {terminalAppearance.lineHeight.toFixed(2)}</span>
               </div>
               <div className="settings-preview-code" style={{ fontFamily: terminalFontFamily, fontWeight: terminalWeight, fontSize: terminalAppearance.fontSize }}>
-                <div><b>❯</b> echo "Hello, Code Terminal!"</div>
-                <div>Hello, Code Terminal!</div>
+                <div><b>❯</b> echo "你好，Hello!"</div>
+                <div>你好，Hello!</div>
                 <div><b>❯</b> <i style={{ backgroundColor: terminalAppearance.cursor }} /></div>
               </div>
             </div>
@@ -2098,8 +2098,8 @@ export function App() {
                 <input
                   id="terminal-font"
                   list="terminal-font-options"
-                  placeholder="默认字体，可输入本机等宽字体名称"
-                  title="选择或输入已安装的等宽字体，按回车或移开焦点应用"
+                  placeholder="选择或输入字体，如宋体、微软雅黑"
+                  title="选择或输入本机已安装的字体，按回车或移开焦点应用。推荐使用等宽字体以保持终端字符对齐。"
                   autoComplete="off"
                   spellCheck={false}
                   maxLength={80}

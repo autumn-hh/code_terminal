@@ -17,6 +17,9 @@ export function normalizeTerminalFontWeight(value: string | null) {
 export const terminalFontOptions = [
   "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "Consolas",
   "Fira Code", "Source Code Pro", "Menlo", "Monaco", "Courier New", "Sarasa Mono SC",
+  "宋体", "新宋体", "黑体", "楷体", "仿宋", "微软雅黑", "等线",
+  "华文宋体", "华文楷体", "华文仿宋", "华文细黑", "苹方-简",
+  "思源黑体", "思源宋体", "Noto Sans CJK SC", "Noto Serif CJK SC",
 ];
 
 export function getTerminalFontFamily(name: string) {
