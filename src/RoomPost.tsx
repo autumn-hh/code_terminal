@@ -4,12 +4,13 @@ import type { Post, Room } from "./roomLogic";
 import "./roomPost.css";
 
 export type RoomPostActions = {
+  control: (post: Post, index: number) => { label: string; run: () => void } | undefined;
   onTarget: (id: string) => void;
   onQuote: (post: Post) => void;
   onHandoff?: (post: Post) => void;
 };
 
-export function RoomPost({ post, room, actions }: { post: Post; room: Room; actions: RoomPostActions }) {
+export function RoomPost({ post, index, room, actions }: { post: Post; index: number; room: Room; actions: RoomPostActions }) {
   if (!post.provider) return <article className="room-user">
     {!!post.to?.length && <small className="room-post-to">{post.to.map(name => "@" + name).join(" ")}</small>}
     {post.quote && <blockquote className="room-post-quote">
@@ -20,6 +21,7 @@ export function RoomPost({ post, room, actions }: { post: Post; room: Room; acti
 
   const member = room.members.find(m => m.id === post.memberId && m.provider === post.provider);
   const direct = room.mode === "direct";
+  const control = direct && actions.control(post, index);
   const detail = post.summary ? "讨论总结" : [post.role, typeof post.stage === "string" && post.stage].filter(Boolean).join(" · ");
   return <article className="room-answer">
     <div className="room-post-heading">
@@ -28,6 +30,8 @@ export function RoomPost({ post, room, actions }: { post: Post; room: Room; acti
         <i className={"chat-brand chat-brand-" + post.provider}/>{post.name}
       </button> : <><i className={"chat-brand chat-brand-" + post.provider}/><strong>{post.name}</strong></>}
       {detail && <small>{detail}</small>}
+      {control && <button type="button" aria-label={control.label + " " + post.name + " 的回复"} onClick={control.run}>{control.label}</button>}
+      {!!post.text &&
       <div className="room-post-actions">
         {direct && <button type="button" aria-label={"引用 " + post.name + " 的回复"} title="引用回复"
           onClick={() => actions.onQuote(post)}><Reply size={15}/></button>}
@@ -46,8 +50,9 @@ export function RoomPost({ post, room, actions }: { post: Post; room: Room; acti
             actions.onHandoff?.(post);
           }}>转到对话确认执行</button>
         </details>}
-      </div>
+      </div>}
     </div>
-    <MessageBody text={post.text}/>
+    {post.interrupted && <small className="room-reply-status" role="status">{post.interrupted}</small>}
+    {(post.text || post.streaming) && <MessageBody text={post.text || "正在思考…"}/>}
   </article>;
 }

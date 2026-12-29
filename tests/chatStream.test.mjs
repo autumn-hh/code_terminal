@@ -158,7 +158,28 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
 import { advance, context, createRoom, directMessage, DiscussionBudget, enterRooms, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
 import { makeTemplate, parseTemplates, presets, roomFromPreset, roomFromTemplate } from "../.test-dist/teamTemplates.js";
 import { builtins, parseRoles, roleSummary, upgradedPrompt } from "../.test-dist/roomRoles.js";
-import { hostOf } from "../.test-dist/roomLogic.js";
+import { changeRecipients, hostOf } from "../.test-dist/roomLogic.js";
+
+test("one-off targets, quotes and typed mentions override locked recipients until send", () => {
+  const room = createRoom([]);
+  room.members.push({ ...room.members[0], id: "2", name: "Gemini", provider: "gemini" });
+  const locked = changeRecipients({ pinned: [], once: ["0"] }, { type: "pin" });
+  const route = (state, text = "ok", quote) => directMessage(room, text, state.once, quote, state.pinned).post.to;
+  assert.deepEqual(route(locked), ["Codex"]);
+  assert.deepEqual(route(locked, "@claude ok"), ["Claude"]);
+  assert.equal(route(locked, "@所有人 ok"), undefined);
+  for (const type of ["toggle", "mention", "target"]) {
+    const temporary = changeRecipients(locked, { type, id: "1" });
+    assert.deepEqual(route(temporary, "ok", { name: "Claude", text: "quote" }), ["Claude"]);
+    assert.throws(() => route(temporary, "@missing ok"));
+    assert.deepEqual(route(temporary), ["Claude"]);
+    const pair = changeRecipients(temporary, { type: "mention", id: "2" });
+    assert.deepEqual(route(pair), ["Claude", "Gemini"]);
+    assert.deepEqual(changeRecipients(pair, { type: "sent" }), locked);
+    assert.deepEqual(changeRecipients(temporary, { type: "members", members: [room.members[0]] }), locked);
+    assert.deepEqual(changeRecipients(temporary, { type: "all" }), { pinned: [], once: [] });
+  }
+});
 
 test("built-in role prompts are independent from models, custom roles and saved snapshots", () => {
   assert.equal(new Set(builtins.map(r => r.role)).size, 15);
@@ -262,7 +283,81 @@ test("wall clock budget expires across a pause and disabled limits preserve old 
   assert.equal(run.used, 1);
   assert.equal(new DiscussionBudget(room).reserve(jobs, 101, 1e15), "run");
 });
-import { RoomSessions } from "../.test-dist/roomTransport.js";
+import { DirectReplies, directSource, RoomSessions } from "../.test-dist/roomTransport.js";
+
+function directFixture() {
+  const room = createRoom([]);
+  const members = room.members.slice(0, 2);
+  room.posts = [directMessage(room, "reply ok no tools", members.map(m => m.id)).post,
+    ...members.map(({ id, name, model, provider }) => ({ memberId: id, name, model, provider, shared: false, text: "", interrupted: "已停止" }))];
+  const pending = [], live = new Map();
+  const sessions = {
+    isolated: () => sessions, clear() {},
+    speak(snapshot, member, job, signal, show) {
+      return new Promise((resolve, reject) => pending.push({ snapshot, member, job, signal, show, resolve, reject }));
+    },
+  };
+  const replies = new DirectReplies(sessions, (i, post) => post ? live.set(i, post.text) : live.delete(i),
+    (i, post) => { room.posts[i] = post; });
+  return { room, replies, pending, live };
+}
+
+test("parallel direct replies stream independently and ignore late output after a local stop", async () => {
+  const { room, replies, pending, live } = directFixture();
+  const a = replies.run(room, 1), b = replies.run(room, 2);
+  pending[0].show("a"); pending[1].show("b");
+  assert.deepEqual([...live.values()], ["a", "b"]);
+  replies.stop(1);
+  assert.equal(pending[0].signal.aborted, true);
+  assert.equal(pending[1].signal.aborted, false);
+  const retry = replies.run(room, 1, true);
+  pending[2].show("new"); pending[0].show("late"); pending[0].resolve("obsolete");
+  await a;
+  assert.equal(live.get(1), "new");
+  pending[1].resolve("ok"); pending[2].resolve("new ok");
+  await Promise.all([b, retry]);
+  assert.deepEqual(room.posts.slice(1).map(p => p.text), ["new ok", "ok"]);
+  assert.equal(live.size, 0);
+});
+
+test("retry and regeneration isolate the original question and preserve a good answer on failure", async () => {
+  const { room, replies, pending } = directFixture();
+  const first = replies.run(room, 2);
+  pending[0].reject(new Error("offline")); await first;
+  assert.match(room.posts[2].interrupted, /offline/);
+  room.posts.push(directMessage(room, "later", []).post);
+  const retry = replies.run(room, 2, true);
+  const { snapshot, member, job } = pending[1];
+  assert.equal(promptFor(snapshot, member, job), "reply ok no tools");
+  pending[1].resolve("ok"); await retry;
+  const again = replies.run(room, 2, true);
+  pending[2].reject(new Error("failed")); await again;
+  assert.equal(room.posts[2].text, "ok");
+  assert.doesNotMatch(promptFor(room, member, job), /failed/);
+  assert.equal(directSource({ ...room, shared: true }, 2), undefined);
+  member.model = "changed";
+  assert.equal(directSource(room, 2), undefined);
+});
+
+test("abort interrupts a pending poll immediately and only once", async () => {
+  const calls = [];
+  let release;
+  const sessions = new RoomSessions("project", async (_, { request }) => {
+    calls.push(request.action);
+    if (request.action === "open") return { sessionId: "s", thread: { id: "t" }, sandbox: { type: "readOnly" } };
+    if (request.action === "send") return { turn: { id: "r", items: [], status: "inProgress" } };
+    if (request.action === "poll") return new Promise(resolve => { release = resolve; });
+  });
+  const { room } = directFixture();
+  const controller = new AbortController();
+  const result = sessions.speak(room, room.members[0], { id: "0", round: 1 }, controller.signal, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  assert.equal(calls.at(-1), "interrupt");
+  release({ events: [] });
+  await assert.rejects(result, { name: "AbortError" });
+  assert.deepEqual(calls, ["open", "send", "poll", "interrupt", "close"]);
+});
 
 function discussionFixture(provider = "codex", search = () => [], full = false, mode = "round") {
   const room = createRoom([{ provider }, { provider }]);

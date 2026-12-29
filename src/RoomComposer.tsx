@@ -1,14 +1,15 @@
 import { useEffect, useId, useState, type RefObject } from "react";
 import { autoUpdate, flip, FloatingPortal, offset, shift, size, useFloating } from "@floating-ui/react";
 import { Check, Lock, Plus, Unlock, Users } from "lucide-react";
-import type { Member } from "./roomLogic";
+import type { Member, RecipientAction } from "./roomLogic";
 import "./roomComposer.css";
 
 type Props = {
   members: Member[];
   selected: string[];
-  pinned: boolean;
-  onSelect: (ids: string[], pinned: boolean) => void;
+  pinned: string[];
+  temporary: boolean;
+  onSelect: (action: RecipientAction) => void;
   draft: string;
   setDraft: (text: string) => void;
   onSend: () => void;
@@ -18,7 +19,7 @@ type Props = {
   canAdd: boolean;
 };
 
-export function RoomComposer({ members, selected, pinned, onSelect, draft, setDraft, onSend,
+export function RoomComposer({ members, selected, pinned, temporary, onSelect, draft, setDraft, onSend,
   composer, busy, onAdd, canAdd }: Props) {
   const listId = useId();
   const [mention, setMention] = useState<{ start: number; end: number; query: string }>();
@@ -47,37 +48,42 @@ export function RoomComposer({ members, selected, pinned, onSelect, draft, setDr
     setIndex(0);
   }
 
-  function select(ids: string[], lock = pinned) {
-    onSelect(ids, !!ids.length && lock);
+  const locked = pinned.length > 0 && !temporary;
+  const restore = members.filter(m => pinned.includes(m.id)).map(m => m.name).join("、");
+  function select(action: RecipientAction) {
+    onSelect(action);
     composer.current?.focus();
   }
 
   function choose(id: string) {
     if (!mention) return;
     setDraft(draft.slice(0, mention.start) + draft.slice(mention.end));
-    select(id ? [...new Set([...selected, id])] : []);
+    select(id ? { type: "mention", id } : { type: "all" });
     setMention(undefined);
     requestAnimationFrame(() => composer.current?.setSelectionRange(mention.start, mention.start));
   }
 
   return <>
     <div className="room-recipients" role="group" aria-label="消息接收人">
-      <button type="button" aria-pressed={!selected.length} onClick={() => select([])}>
+      <button type="button" aria-pressed={!selected.length} onClick={() => select({ type: "all" })}>
         <Users size={14}/>所有人
       </button>
       {members.map(member => {
         const checked = selected.includes(member.id);
         return <button key={member.id} type="button" aria-pressed={checked}
           title={[member.name, member.model].filter(Boolean).join(" · ")}
-          onClick={() => select(checked ? selected.filter(id => id !== member.id) : [...selected, member.id])}>
+          onClick={() => select({ type: "toggle", id: member.id })}>
           <i className={"chat-brand chat-brand-" + member.provider}/><span>{member.name}</span>
-          {checked && (pinned ? <Lock size={13}/> : <Check size={13}/>)}
+          {pinned.includes(member.id) && <Lock size={13}/>}
+          {checked && !locked && <Check size={13}/>}
         </button>;
       })}
-      <button type="button" disabled={!selected.length} aria-pressed={pinned} aria-label="锁定接收人"
-        title={pinned ? "解除锁定，发送后恢复所有人" : "锁定接收人，连续追问"}
-        onClick={() => select(selected, !pinned)}>
-        {pinned ? <Lock size={14}/> : <Unlock size={14}/>}{pinned ? "已锁定" : "锁定"}
+      {temporary && restore && <button type="button" title={"本次临时点名，发送后恢复 " + restore}
+        onClick={() => select({ type: "sent" })}>取消临时点名</button>}
+      <button type="button" disabled={!selected.length} aria-pressed={locked} aria-label="锁定接收人"
+        title={locked ? "解除锁定，发送后恢复所有人" : "锁定当前接收人，连续追问"}
+        onClick={() => select({ type: "pin" })}>
+        {locked ? <Lock size={14}/> : <Unlock size={14}/>}{locked ? "已锁定" : restore ? "改锁当前" : "锁定"}
       </button>
       <button type="button" disabled={!canAdd} title="添加成员" aria-label="添加聊天成员" onClick={onAdd}><Plus size={16}/></button>
     </div>

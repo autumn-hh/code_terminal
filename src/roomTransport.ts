@@ -1,5 +1,5 @@
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream.js";
-import { promptFor, type Job, type Member, type Post, type ProjectMemory, type Room } from "./roomLogic.js";
+import { memberKey, promptFor, type Job, type Member, type Post, type ProjectMemory, type Room } from "./roomLogic.js";
 
 type Snapshot = {
   sessionId: string;
@@ -136,6 +136,11 @@ export class RoomSessions {
       });
     };
     let active: string | undefined;
+    let interruption: Promise<unknown> | undefined;
+    const interrupt = () => {
+      if (active && session) interruption ??= call("interrupt", { sessionId: session.sessionId, turnId: active }).catch(() => {});
+    };
+    signal.addEventListener("abort", interrupt);
     let retained = false;
     try {
       session ??= await open();
@@ -159,6 +164,7 @@ export class RoomSessions {
         check();
         if (Date.now() > deadline) throw new Error("成员发言超时，请重试。");
         const batch = await call<Batch>("poll", { sessionId, after });
+        check();
         if (batch.gap) {
           const snapshot = await call<Snapshot>("snapshot", { sessionId });
           state = { threadId: snapshot.thread.id, turns: snapshot.thread.turns, pending: snapshot.pending ?? [] };
@@ -193,9 +199,73 @@ export class RoomSessions {
         if (batch.events.length < 256) await new Promise(resolve => setTimeout(resolve, 180));
       }
     } finally {
+      signal.removeEventListener("abort", interrupt);
       if (session && !retained) {
-        if (active) await call("interrupt", { sessionId: session.sessionId, turnId: active }).catch(() => {});
+        interrupt();
+        if (interruption) await interruption;
         await session.close();
+      }
+    }
+  }
+
+  isolated() { return new RoomSessions(this.projectId, this.invoke); }
+}
+
+export function directSource(room: Room, index: number) {
+  const answer = room.posts[index];
+  const member = room.members.find(m => m.id === answer.memberId && m.provider === answer.provider && m.model === answer.model);
+  if (!member || room.mode !== "direct" || answer.shared !== !!room.shared) return;
+  let end = index - 1;
+  while (end >= 0 && room.posts[end].provider) end--;
+  const question = room.posts[end];
+  if (question?.shared !== answer.shared || !question.audience?.includes(memberKey(member))) return;
+  return { member, end };
+}
+
+// Indices are stable within a room. Only terminal results go into persisted history.
+export class DirectReplies {
+  private active = new Map<number, AbortController>();
+  constructor(private sessions: RoomSessions,
+    private render: (index: number, post: Post | undefined) => void,
+    private save: (index: number, post: Post) => void) {}
+
+  stop(index: number) {
+    this.active.get(index)?.abort();
+    this.active.delete(index);
+    this.render(index, undefined);
+  }
+
+  stopAll() {
+    for (const index of this.active.keys()) this.stop(index);
+  }
+
+  async run(room: Room, index: number, replay = false) {
+    const input = directSource(room, index);
+    if (!input || this.active.has(index)) return;
+    const { member, end } = input;
+    const snapshot = { ...room, posts: room.posts.slice(0, end + 1) };
+    const controller = new AbortController();
+    this.active.set(index, controller);
+    const { signal } = controller;
+    const original = room.posts[index];
+    const show = (text: string) => {
+      if (!signal.aborted) this.render(index, { ...original, text, streaming: true, interrupted: undefined });
+    };
+    show("");
+    // Never send later turns to a replay or retain its truncated conversation.
+    const pool = replay ? this.sessions.isolated() : this.sessions;
+    try {
+      const text = await pool.speak(snapshot, member, { id: member.id, phase: "independent", round: 1 }, signal, show);
+      if (signal.aborted) return;
+      if (replay) this.sessions.clear();
+      this.save(index, { ...original, text, interrupted: undefined });
+    } catch (error) {
+      if (!signal.aborted) this.save(index, { ...original, interrupted: (original.text ? "重新生成失败，已保留原回复 · " : "回复失败 · ") + String(error) });
+    } finally {
+      if (replay) pool.clear();
+      if (!signal.aborted) {
+        this.active.delete(index);
+        this.render(index, undefined);
       }
     }
   }

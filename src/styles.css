@@ -1193,6 +1193,28 @@ textarea {
   grid-column: 1 / -1;
 }
 
+.app-about {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.app-about summary {
+  cursor: pointer;
+}
+
+.app-about-info {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.app-about .settings-command-grid {
+  flex-wrap: wrap;
+}
+
 .settings-popover-header {
   display: flex;
   align-items: center;

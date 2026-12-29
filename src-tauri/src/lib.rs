@@ -139,6 +139,17 @@ fn load_state(store: State<'_, StateStore>) -> Result<WorkbenchState, String> {
 }
 
 #[tauri::command]
+fn desktop_build_info(app: AppHandle) -> serde_json::Value {
+    serde_json::json!({
+        "version": app.package_info().version.to_string(),
+        "revision": env!("BUILD_REVISION"),
+        "builtAt": env!("BUILD_TIMESTAMP"),
+        "platform": format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        "executable": std::env::current_exe().ok().map(|path| path.display().to_string()),
+    })
+}
+
+#[tauri::command]
 fn initial_project_id(initial_project_id: State<'_, InitialProjectId>) -> Option<String> {
     initial_project_id.0.clone()
 }
@@ -709,6 +720,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            desktop_build_info,
             load_state,
             initial_project_id,
             set_terminal_appearance,

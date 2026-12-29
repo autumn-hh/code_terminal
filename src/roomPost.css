@@ -1,3 +1,4 @@
+.room-reply-status { display: block; overflow-wrap: anywhere; color: var(--terminal-muted); }
 .room-post-to, .room-post-quote { display: block; color: var(--terminal-muted); font-size: 13px; }
 .room-post-quote {
   overflow-wrap: anywhere;

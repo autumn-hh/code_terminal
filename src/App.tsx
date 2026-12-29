@@ -31,6 +31,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { availablePane, bindingKey, bindSlot, observeTurn, protectedChat, restoreBoard, type Board, focusTile, hideTile, layouts, paneKey, panes, projectChats, readTiles, resizeTiles, type Layout, type Pane, type Tiles } from "./chatPanes";
 import type { ChatTarget } from "./CodexChat";
 import { ChatPicker } from "./ChatPicker";
+import { AppAbout } from "./AppAbout";
 import { ChatTasks, type TimedChat } from "./ChatTasks";
 import { CodexSessionCache, codexSessionProjectKey } from "./codexSessionCache";
 import { CopySessionLink, readSessionLink, SessionLinkPreview } from "./SessionLink";
@@ -2212,6 +2213,7 @@ export function App() {
                 </label>
               ))}
             </div>
+            {isTauriRuntime() && <AppAbout />}
           </section>
         )}
 

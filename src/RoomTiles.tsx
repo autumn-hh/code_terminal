@@ -31,7 +31,7 @@ function MemberLog({ room, member, live, hidden, actions }: {
     {room.posts.map((post, index) => {
       if (post.provider && post.memberId !== member.id) return null;
       if (!post.provider && post.audience && !post.audience.includes(memberKey(member))) return null;
-      return <RoomPost key={index} post={post} room={room} actions={actions}/>;
+      return <RoomPost key={index} index={index} post={post} room={room} actions={actions}/>;
     })}
     {live && <MessageBody text={live}/>}
   </div>;
@@ -56,7 +56,7 @@ export function RoomTiles({ room, queue, partial, paused, hasDraft, selected, ac
     <div className="room-tile-grid" data-count={focused ? 1 : visible.length}>
       {room.members.map(member => {
         const hidden = !visible.includes(member) || (focused && zoom !== member.id);
-        const active = parallel ? queue.some(j => j.phase === "independent" && j.id === member.id) : job?.id === member.id;
+        const active = direct ? queue.some(j => j.id === member.id) : parallel ? queue.some(j => j.phase === "independent" && j.id === member.id) : job?.id === member.id;
         const ready = parallel && hasDraft(member.id);
         const targeted = selected.includes(member.id);
         const detail = [!direct && hostOf(room) === member && "主持", !direct && member.role, brands[member.provider], member.model].filter(Boolean).join(" · ");
@@ -78,7 +78,7 @@ export function RoomTiles({ room, queue, partial, paused, hasDraft, selected, ac
             }}><X size={15}/></button>}
           </header>
           <MemberLog room={room} member={member} hidden={hidden} actions={actions}
-            live={active && !paused && !parallel ? partial || "正在思考…" : undefined}/>
+            live={!direct && active && !paused && !parallel ? partial || "正在思考…" : undefined}/>
         </section>;
       })}
     </div>

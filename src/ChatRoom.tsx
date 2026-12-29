@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { changeRecipients } from "./roomLogic";
 import { ArrowUp, LayoutGrid, MessagesSquare, Plus, SlidersHorizontal, Users } from "lucide-react";
 import { RoomTiles } from "./RoomTiles";
 import { RoomComposer } from "./RoomComposer";
@@ -8,7 +9,7 @@ import { RoomMemory } from "./RoomMemory";
 import { RoomTemplates } from "./RoomTemplates";
 import { MessageBody } from "./ChatMessages";
 import { advance, brands, createRoom, directMessage, DiscussionBudget, enterRooms, hostOf, modes, schedule, smartRounds, type Job, type Member, type Quote, type Room } from "./roomLogic";
-import { RoomSessions } from "./roomTransport";
+import { DirectReplies, directSource, RoomSessions } from "./roomTransport";
 import { upgradedPrompt } from "./roomRoles";
 import { invoke } from "./tauriRuntime";
 import "./codexChat.css";
@@ -81,13 +82,9 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const [error, setError] = useState("");
   const [unsaved, setUnsaved] = useState(false);
   const [recipient, setRecipient] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
-  const [pinned, setPinned] = useState(false);
+  const [{ pinned, once }, choose] = useReducer(changeRecipients, { pinned: [], once: [] });
+  const selected = once.length ? once : pinned;
   const [quote, setQuote] = useState<Quote>();
-  function choose(ids: string[], pin = false) {
-    setSelected(ids);
-    setPinned(pin && ids.length > 0);
-  }
   const [installed, setInstalled] = useState<string[]>();
   const [draft, setDraft] = useState("");
   const votes = useRef(new Set<string>());
@@ -97,8 +94,26 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const job = queue[0];
   const smart = room.mode === "smart";
   const parallel = job?.phase === "independent";
-  const visibleRoom = direct && parallel && completed
-    ? { ...room, posts: [...room.posts, ...sessions.replies] } : room;
+  const [streams, setStreams] = useState(new Map<number, Room["posts"][number]>());
+  const [suspended, setSuspended] = useState<number[]>([]);
+  const replies = useMemo(() => new DirectReplies(sessions, (index, post) => {
+    setStreams(previous => {
+      const next = new Map(previous);
+      if (post) next.set(index, post);
+      else next.delete(index);
+      return next;
+    });
+  }, (index, post) => setRooms(previous => {
+    const [current, ...rest] = previous;
+    if (current.id !== room.id) return previous;
+    const posts = current.posts.slice();
+    posts[index] = post;
+    return [{ ...current, posts }, ...rest];
+  })), [sessions, room.id]);
+  useEffect(() => () => replies.stopAll(), [replies]);
+  const visibleRoom = streams.size || suspended.length ? { ...room, posts: room.posts.map((post, i) =>
+    suspended.includes(i) ? { ...post, interrupted: "已暂停" } : streams.get(i) ?? post) } : room;
+  const liveJobs = Array.from(streams.keys()).concat(suspended).map(i => ({ id: room.posts[i].memberId!, round: 1 }));
   const rounds = smart ? smartRounds(room) : Math.max(1, Math.min(5, room.rounds));
   const stage = direct ? undefined : job?.phase ? "第 " + job.round + " 轮 · " + (parallel ? "独立分析" : job.phase === "review" ? "交叉评审" : "主持决策") : undefined;
   const speaker = room.members.find(m => m.id === job?.id);
@@ -111,7 +126,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   }, [rooms, key]);
   useEffect(() => {
     if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [room, partial, job, tiled, completed]);
+  }, [room, partial, job, tiled, completed, streams]);
 
   function publishIndependent() {
     const jobs = queue.filter(j => j.phase === "independent");
@@ -214,35 +229,51 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     const text = draft.trim();
     if (!text) return;
     try {
-      const delivery = direct ? directMessage(room, draft, selected, quote) : undefined;
+      const delivery = direct ? directMessage(room, draft, once, quote, pinned) : undefined;
       const next = delivery?.jobs ?? schedule(room, text, recipient);
       const missing = room.members.find(m => installed && !installed.includes(m.provider) && next.some(j => j.id === m.id));
-      if (missing) throw new Error("主机未检测到 " + brands[missing.provider] + "，请先更换成员连接。");
+      if (!direct && missing) throw new Error("主机未检测到 " + brands[missing.provider] + "，请先更换成员连接。");
       const message = recipient && !text.startsWith("@") ? "@" + executor.name + " " + text : text;
-      update({ posts: [...visibleRoom.posts, delivery?.post ?? { name: "我", text: message }] });
-      if (!pinned) choose([]);
+      if (delivery) {
+        replies.stopAll();
+        setSuspended([]);
+        const answers = next.map(j => {
+          const { id, name, provider, model } = room.members.find(m => m.id === j.id)!;
+          return { memberId: id, name, provider, model, shared: !!room.shared, text: "", interrupted: "已停止" };
+        });
+        const posts = [...room.posts, delivery.post, ...answers];
+        update({ posts });
+        answers.forEach((_, i) => void replies.run({ ...room, posts }, room.posts.length + 1 + i));
+      } else update({ posts: [...room.posts, { name: "我", text: message }] });
+      choose({ type: "sent" });
       setQuote(undefined);
-      setDraft(""); start(next, true);
+      setDraft(""); start(delivery ? [] : next, true);
     } catch (err) { setError(String(err)); }
   }
   function select(next: Room) {
     setClaudeFull(false);
     setRooms([next, ...rooms.filter(r => r.id !== next.id && r.posts.length)]);
-    setRecipient(""); choose([]); setQuote(undefined); start([]);
+    setRecipient(""); choose({ type: "all" }); setQuote(undefined); start([]);
   }
-  const locked = !!job;
+  const locked = !!job || !!liveJobs.length;
   function switchMode(mode: Room["mode"]) {
     moreModes.current?.close();
-    setClaudeFull(false); setRecipient(""); choose([]); setQuote(undefined);
+    setClaudeFull(false); setRecipient(""); choose({ type: "all" }); setQuote(undefined);
     setMemoryNotice(""); setNotice(""); setError("");
     update({ mode, shared: false });
   }
   const actions: RoomPostActions = {
-    onTarget(id) { choose([id]); composer.current?.focus(); },
+    control(post, index) {
+      if (streams.has(index)) return { label: "停止", run: () => replies.stop(index) };
+      if (suspended.includes(index)) return { label: "停止", run: () => setSuspended(prev => prev.filter(i => i !== index)) };
+      if (suspended.length || liveJobs.some(j => j.id === post.memberId) || !directSource(room, index)) return;
+      return { label: post.interrupted ? "重试" : "重新生成", run: () => void replies.run(room, index, true) };
+    },
+    onTarget(id) { choose({ type: "target", id }); composer.current?.focus(); },
     onQuote(post) {
       const author = room.members.find(m => m.id === post.memberId && m.provider === post.provider);
       setQuote({ name: post.name, text: post.text.length > 8000 ? post.text.slice(0, 8000) + "…（已截取前 8000 字符）" : post.text });
-      if (author) choose([author.id]);
+      if (author) choose({ type: "target", id: author.id });
       else setError("原成员已离开，请确认引用的接收人。");
       composer.current?.focus();
     },
@@ -266,7 +297,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
       <RoomMembers key={room.id} projectId={projectId} direct={direct} onDetected={setInstalled} members={room.members} disabled={locked}
         addRef={addRef} claudeFull={claudeFull} onClaudeFull={setClaudeFull}
         statusFor={id => {
-          if (direct && !queue.some(j => j.id === id)) return "";
+          if (direct) return liveJobs.some(j => j.id === id) ? suspended.length ? "已暂停" : "回复中" : "";
           if (parallel && sessions.hasDraft(id)) return "已完成";
           if (!parallel && speaker?.id !== id) return "";
           return paused ? "已暂停" : direct ? "回复中" : parallel ? "分析中" : "发言中";
@@ -276,7 +307,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           setClaudeFull(false);
           update({ members, hostId: hostOf({ members, hostId: host.id }).id });
           if (!members.some(m => m.id === recipient)) setRecipient("");
-          choose(selected.filter(id => members.some(m => m.id === id)), pinned);
+          choose({ type: "members", members });
         }} />
       <section className="room-main" aria-label="项目聊天室">
         <header className="room-bar">
@@ -293,12 +324,14 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           <button disabled={locked || !!draft || !!quote} onClick={() => select(createRoom(seeds))}><Plus size={15}/>新讨论</button>
           <RoomTemplates installed={installed} projectId={projectId} room={room} disabled={locked || !!draft || !!quote} onCreate={select} />
           {!direct && <RoomMemory key={room.id} room={room} sessions={sessions} enabled={memoryEnabled} disabled={locked} onChange={changeMemory} />}
-          <small role="status">{unsaved ? "本地保存失败" : speaker ? (paused ? "已暂停 · " : "") + (direct ? "自由聊天" : stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + (direct ? queue.length : room.members.length) : speaker.name) : direct ? "自由聊天 · 本地保存" : claudeFull ? "Claude 完全访问 · 本地保存" : "只读讨论 · 本地保存"}</small>
+          <small role="status">{unsaved ? "本地保存失败" : direct ? "自由聊天 · " + (suspended.length ? "已暂停" : streams.size ? streams.size + " 位回复中" : "本地保存")
+            : speaker ? (paused ? "已暂停 · " : "") + (stage || (job.summary ? "正在总结" : "第 " + job.round + " 轮")) + " · " + (parallel ? completed + "/" + room.members.length : speaker.name)
+            : claudeFull ? "Claude 完全访问 · 本地保存" : "只读讨论 · 本地保存"}</small>
         </header>
-        {tiled ? <RoomTiles key={room.id} room={visibleRoom} queue={queue} partial={partial} paused={paused}
+        {tiled ? <RoomTiles key={room.id} room={visibleRoom} queue={direct ? liveJobs : queue} partial={partial} paused={paused || !!suspended.length}
           hasDraft={id => sessions.hasDraft(id)} selected={direct ? selected : [recipient]} actions={actions}
           onRecipient={id => {
-            if (direct) choose(selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id], pinned);
+            if (direct) choose({ type: "toggle", id });
             else setRecipient(recipient === id ? "" : id);
             composer.current?.focus();
           }} /> :
@@ -308,7 +341,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           {!room.posts.length && <div className="room-intro"><MessagesSquare size={30}/><h2>{direct ? "自由聊天" : "让不同模型一起讨论"}</h2>
             <p>{direct ? "默认发给所有人。点选成员或输入 @ 可单独提问，锁定后可连续追问。" : "选择成员和分工，输入一个问题。每位成员独立续聊，Claude 每次根据公开记录发言。"}</p>
             <p>发言会发送到所选模型并消耗额度。切换项目或离开聊天室会停止发言。</p></div>}
-          {visibleRoom.posts.map((post,i) => <RoomPost key={room.id + i} post={post} room={room} actions={actions}/>)}
+          {visibleRoom.posts.map((post,i) => <RoomPost key={room.id + i} index={i} post={post} room={room} actions={actions}/>)}
           {parallel && !direct && <p className="room-progress" role="status">独立分析已完成 {completed}/{room.members.length}，首轮结束后统一展示。</p>}
           {speaker && !paused && !parallel && <article className="room-answer"><strong><i className={"chat-brand chat-brand-" + speaker.provider}/>{speaker.name}</strong>
             <MessageBody text={partial || "正在思考…"}/></article>}
@@ -318,11 +351,22 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
           {notice && <small className="room-progress" role="status">{notice}</small>}
           {error && <p role="alert">{error}</p>}
           <div className="room-actions">
-            {locked ? <>
+            {direct && locked ? <>
+              <button onClick={() => {
+                if (suspended.length) {
+                  suspended.forEach(i => void replies.run(room, i, true));
+                  setSuspended([]);
+                } else {
+                  setSuspended([...streams.keys()]);
+                  replies.stopAll();
+                }
+              }}>{suspended.length ? "继续" : "暂停"}</button>
+              <button onClick={() => { replies.stopAll(); setSuspended([]); }}>停止回复</button>
+            </> : locked ? <>
               <button onClick={() => { setPartial(""); setError(""); setPaused(!paused); }}>{paused ? "继续" : "暂停"}</button>
               {parallel ? paused && <button disabled={!completed} onClick={publishIndependent}>跳过未完成成员</button>
                 : <button onClick={() => start(queue.slice(1))}>跳过当前</button>}
-              <button onClick={() => { if (direct) update({ posts: visibleRoom.posts }); sessions.clear(); start([]); }}>{direct ? "停止回复" : "停止讨论"}</button>
+              <button onClick={() => { sessions.clear(); start([]); }}>停止讨论</button>
             </> : <>
               {!direct && room.mode !== "manual" && <button type="button" aria-haspopup="dialog" onClick={() => settings.current?.showModal()}>
                 <SlidersHorizontal size={14}/>讨论设置 · {rounds} 轮
@@ -356,7 +400,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
             {quote && <div className="room-actions"><blockquote className="room-post-quote">
               引用 {quote.name} · {quote.text}</blockquote>
               <button type="button" onClick={() => { setQuote(undefined); composer.current?.focus(); }}>取消引用</button></div>}
-            <RoomComposer key={room.id} members={room.members} selected={selected} pinned={pinned} onSelect={choose}
+            <RoomComposer key={room.id} members={room.members} selected={selected} pinned={pinned} temporary={!!once.length} onSelect={choose}
               draft={draft} setDraft={setDraft} onSend={send} composer={composer} busy={locked}
               canAdd={!locked && room.members.length < 5 && installed?.length !== 0}
               onAdd={() => { setMembersOpen(true); addRef.current?.click(); }}/>
