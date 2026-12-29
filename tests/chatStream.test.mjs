@@ -155,7 +155,7 @@ test("chat panes isolate projects and focus an existing thread by provider", () 
   assert.equal(projectChats(states, "other").busy, false);
 });
 
-import { advance, context, createRoom, DiscussionBudget, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
+import { advance, context, createRoom, DiscussionBudget, enterRooms, promptFor, schedule, smartRounds } from "../.test-dist/roomLogic.js";
 import { makeTemplate, parseTemplates, presets, roomFromPreset, roomFromTemplate } from "../.test-dist/teamTemplates.js";
 import { builtins, parseRoles, roleSummary, upgradedPrompt } from "../.test-dist/roomRoles.js";
 import { hostOf } from "../.test-dist/roomLogic.js";
@@ -264,8 +264,9 @@ test("wall clock budget expires across a pause and disabled limits preserve old 
 });
 import { RoomSessions } from "../.test-dist/roomTransport.js";
 
-function discussionFixture(provider = "codex", search = () => [], full = false) {
+function discussionFixture(provider = "codex", search = () => [], full = false, mode = "round") {
   const room = createRoom([{ provider }, { provider }]);
+  room.mode = mode;
   room.posts.push({ name: "我", text: "original topic" });
   room.members[0].rolePrompt = "design advice";
   const calls = [];
@@ -303,6 +304,39 @@ function discussionFixture(provider = "codex", search = () => [], full = false) 
   }
   return { room, pool, run, requests: action => calls.filter(c => c.action === action), fail: e => { fault = e; } };
 }
+
+test("entering the room defaults to direct chat and keeps prior discussions intact", () => {
+  const [first] = enterRooms([], [{ provider: "codex", model: "test" }]);
+  assert.equal(first.mode, "direct");
+  const old = { ...first, id: "old", mode: "free", posts: [{ name: "我", text: "topic" }] };
+  const rooms = enterRooms([old], []);
+  assert.equal(rooms[0].mode, "direct");
+  assert.equal(rooms[0].members[0].model, "test");
+  assert.deepEqual(rooms[0].posts, []);
+  assert.equal(rooms[1].mode, "free");
+  assert.equal(rooms[1].posts[0].text, "topic");
+  assert.equal(enterRooms(rooms, []), rooms);
+});
+
+test("new rooms send the latest message once per member in parallel without discussion prompts", async () => {
+  assert.equal(createRoom([]).mode, "direct");
+  const { room, pool, requests } = discussionFixture("codex", undefined, false, "direct");
+  const text = "reply ok no tools";
+  room.posts.push({ name: "我", text });
+  const jobs = schedule(room, text, "");
+  assert.deepEqual(jobs, room.members.map(({ id }) => ({ id, round: 1, phase: "independent" })));
+  const memories = [{ id: "1", title: "private", content: "do not share" }];
+  const pending = pool.independent(room, jobs, new AbortController().signal, () => {}, memories);
+  assert.equal(requests("open").length, 2);
+  assert.deepEqual(await pending, []);
+  assert.deepEqual(requests("send").map(r => r.text), [text, text]);
+  const posts = pool.publishDrafts(jobs);
+  assert.deepEqual(posts.map(p => p.memberId), room.members.map(m => m.id));
+  room.posts.push(...posts, { name: "我", text: "second message" });
+  assert.equal(promptFor(room, room.members[1], jobs[1], 2, memories), "second message");
+  assert.deepEqual(schedule(room, "@Codex2 hello", "").map(j => j.id), [room.members[1].id]);
+  pool.clear();
+});
 
 test("Claude full access stays local to Claude and requires host confirmation", async () => {
   const { room, run, requests } = discussionFixture("claude", undefined, true);
@@ -439,7 +473,7 @@ test("session rules and roles are sent once, while topic references follow user 
 });
 
 test("summary and disabled consensus omit scheduling markers", () => {
-  const room = createRoom([]);
+  const room = { ...createRoom([]), mode: "round" };
   const member = room.members[0];
   const job = { id: member.id, round: 2 };
   assert.match(promptFor(room, member, job), /【同意】/);
@@ -492,6 +526,7 @@ test("aborted open releases the session and Claude uses fresh read-only history"
 
 test("discussion only seeds public model choices and gives duplicate providers distinct names", () => {
   const room = createRoom([{ provider: "codex", model: "local", threadId: "private" }, {provider:"codex"}]);
+  room.mode = "round";
   assert.equal(room.members[0].model, "local");
   assert.notEqual(room.members[0].name, room.members[1].name);
   assert.equal(JSON.stringify(room).includes("private"), false);
@@ -505,6 +540,7 @@ test("discussion only seeds public model choices and gives duplicate providers d
 
 test("discussion restores each speaker's own instructions across rounds and summary", () => {
   const room = createRoom([{ provider: "codex" }, { provider: "codex" }]);
+  room.mode = "round";
   room.members[0].rolePrompt = "先列依赖\n再估算成本";
   room.members[1].rolePrompt = "检查异常分支";
   const saved = JSON.parse(JSON.stringify(room));
@@ -529,7 +565,7 @@ test("only unchanged legacy room presets upgrade, including saved templates", ()
     }
     assert.equal(upgradedPrompt("自定义", summary), summary);
   }
-  const saved = makeTemplate("legacy", createRoom([]));
+  const saved = makeTemplate("legacy", { ...createRoom([]), mode: "round" });
   saved.members[0].rolePrompt = "梳理目标与约束，比较架构方案的复杂度和演进成本，明确模块边界、依赖关系与关键取舍。";
   const room = roomFromTemplate(parseTemplates(JSON.stringify([saved]))[0]);
   const member = room.members[0];
@@ -553,7 +589,7 @@ test("previous full architect preset upgrades only on an exact match", () => {
 });
 
 test("empty or malformed role instructions preserve the legacy prompt", () => {
-  const room = createRoom([]);
+  const room = { ...createRoom([]), mode: "round" };
   const member = room.members[0];
   delete member.rolePrompt;
   const job = schedule(room, "topic", "")[0];
@@ -564,7 +600,7 @@ test("empty or malformed role instructions preserve the legacy prompt", () => {
 });
 
 test("discussion shares completed posts and stops on unanimous agreement with one summary", () => {
-  const room = createRoom([]);
+  const room = { ...createRoom([]), mode: "round" };
   let jobs = schedule(room, "topic", "");
   room.posts.push({ name:"我",text:"topic" }, { name:"Codex", provider:"codex", text:"proposal" });
   assert.match(promptFor(room,room.members[1],jobs[1]), /proposal/);

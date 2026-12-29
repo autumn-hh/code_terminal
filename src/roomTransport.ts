@@ -20,6 +20,7 @@ export class RoomSessions {
   private memory?: { topic: Post; result: Promise<ProjectMemory[] | null> };
   get draftCount() { return this.drafts.size; }
   hasDraft(memberId: string) { return this.drafts.has(memberId); }
+  get replies() { return [...this.drafts.values()]; }
   constructor(private projectId: string, private invoke: Invoke, private readonly claudeFull = false) {}
 
   clear() {
@@ -86,8 +87,8 @@ export class RoomSessions {
         this.idle.delete(job.id);
         return;
       }
-      this.drafts.set(job.id, { memberId: member.id, name: member.name, provider: member.provider, role: member.role,
-        text, stage: "第 1 轮 · 独立分析" });
+      this.drafts.set(job.id, { memberId: member.id, name: member.name, provider: member.provider, text,
+        ...(room.mode === "direct" ? {} : { role: member.role, stage: "第 1 轮 · 独立分析" }) });
       progress(this.drafts.size);
     }));
     if (signal.aborted) throw new DOMException("已停止讨论", "AbortError");
@@ -96,8 +97,8 @@ export class RoomSessions {
     return errors;
   }
 
-  publishDrafts(jobs: Job[]) {
-    const posts = jobs.flatMap(j => this.drafts.get(j.id) ?? []);
+  publishDrafts(jobs: Job[], completionOrder = false) {
+    const posts = completionOrder ? this.replies : jobs.flatMap(j => this.drafts.get(j.id) ?? []);
     this.drafts.clear();
     return posts;
   }
@@ -105,7 +106,7 @@ export class RoomSessions {
   async speak(room: Room, member: Member, job: Job, signal: AbortSignal,
     onText: (full: string) => void, memories?: ProjectMemory[]): Promise<string> {
     const provider = member.provider;
-    const full = provider === "claude" && this.claudeFull;
+    const full = room.mode !== "direct" && provider === "claude" && this.claudeFull;
     const model = member.model || undefined;
     const call = <T>(action: string, args: object) => this.invoke<T>("codex_chat", {
       projectId: this.projectId, request: { provider, action, ...args },

@@ -47,6 +47,7 @@ export function RoomTiles({ room, queue, partial, paused, hasDraft, recipient, o
   const focused = visible.some(m => m.id === zoom);
   const job = queue[0];
   const parallel = job?.phase === "independent";
+  const direct = room.mode === "direct";
   const archived = room.posts.some(p => p.provider && !room.members.some(m => p.memberId === m.id));
   return <div className="room-tiles">
     {!room.posts.length && <small className="room-progress">输入共同议题，或点名成员单独提问。发言消耗模型额度，离开聊天室会停止讨论。</small>}
@@ -60,8 +61,8 @@ export function RoomTiles({ room, queue, partial, paused, hasDraft, recipient, o
         const active = parallel || job?.id === member.id;
         const ready = parallel && hasDraft(member.id);
         const selected = member.id === recipient;
-        const detail = [hostOf(room) === member && "主持", member.role, brands[member.provider], member.model].filter(Boolean).join(" · ");
-        const status = ready ? "已完成，待统一展示" : active ? paused ? "已暂停" : parallel ? "独立分析中" : job.summary ? "总结中" : "发言中"
+        const detail = [!direct && hostOf(room) === member && "主持", !direct && member.role, brands[member.provider], member.model].filter(Boolean).join(" · ");
+        const status = ready ? (direct ? "已回复" : "已完成，待统一展示") : active ? paused ? "已暂停" : direct ? "回复中" : parallel ? "独立分析中" : job.summary ? "总结中" : "发言中"
           : queue.some(j => j.id === member.id) ? "等待发言" : "";
         return <section key={member.id} className="room-tile" hidden={hidden} data-leading={visible[0] === member} aria-label={member.name + "的发言"}
           data-active={active && !paused && !ready}>

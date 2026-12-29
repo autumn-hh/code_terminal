@@ -9,6 +9,7 @@ import { invoke } from "./tauriRuntime";
 import "./roomMembers.css";
 
 type Props = {
+  direct: boolean;
   projectId: string;
   members: Member[];
   statusFor: (id: string) => string;
@@ -28,7 +29,7 @@ function brand(provider: string) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + provider} />;
 }
 
-export function RoomMembers({ projectId, members, statusFor, hostId, onHost, disabled, onChange, onDetected }: Props) {
+export function RoomMembers({ projectId, direct, members, statusFor, hostId, onHost, disabled, onChange, onDetected }: Props) {
   const [expanded, setExpanded] = useState<string>();
   const roleKey = "code-terminal.room-roles.v1." + projectId;
   const [custom, setCustom] = useState<Role[] | null>(() => {
@@ -106,14 +107,14 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
       const status = invalid ? "名称无效" : missing ? "连接不可用" : statusFor(m.id);
       return <div className="room-member" key={m.id} role="group" aria-label={"成员 " + (index + 1)}>
         <button type="button" className="room-member-summary" aria-expanded={open}
-          title={[m.name, m.role, brands[m.provider], label(m.model)].join(" · ")}
+          title={[m.name, !direct && m.role, brands[m.provider], label(m.model)].filter(Boolean).join(" · ")}
           onClick={() => setExpanded(open ? undefined : m.id)}>
           <span className="room-avatar">{brand(m.provider)}</span>
           <span className="room-member-title">
             <strong>{m.name || "未命名"}</strong>
-            <small>{m.role || "未设置角色"}</small>
+            <small>{direct ? label(m.model) : m.role || "未设置角色"}</small>
           </span>
-          {hostId === m.id && <Crown size={14} aria-label="主持人" />}
+          {!direct && hostId === m.id && <Crown size={14} aria-label="主持人" />}
           {status && <small className="room-member-status" role="status" data-warning={invalid || missing}>{status}</small>}
           <ChevronRight size={14} aria-hidden="true" />
         </button>
@@ -127,10 +128,10 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
               }}><ArrowUp size={14}/></button>}
             <input aria-label="成员名" placeholder="成员名" maxLength={24} disabled={disabled} value={m.name}
               aria-invalid={invalid} onChange={e => update({ name: e.target.value })} />
-            <label className="room-host" title="负责主持、智能决策和总结">
+            {!direct && <label className="room-host" title="负责主持、智能决策和总结">
               <input type="radio" name="room-host" aria-label={"由 " + m.name + " 主持"}
                 disabled={disabled} checked={hostId === m.id} onChange={() => onHost(m.id)} />主持
-            </label>
+            </label>}
             <button type="button" aria-label={"移除 " + m.name} disabled={disabled || members.length <= 2}
               onClick={() => onChange(members.filter(item => item !== m))}><X size={15} /></button>
           </div>
@@ -148,8 +149,8 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
                 detail: m.provider === "claude" && value && labels[value] ? value : undefined }))}
               onChange={model => update({ model })} />
           </div>
-          <RoomRole member={m} disabled={disabled} custom={custom ?? []} onCustom={saveRoles} onChange={update} />
-          <details className="room-role-prompt">
+          {!direct && <RoomRole member={m} disabled={disabled} custom={custom ?? []} onCustom={saveRoles} onChange={update} />}
+          {!direct && <details className="room-role-prompt">
             <summary>
               <ChevronRight size={14} aria-hidden="true" />角色提示词
               <span>{!prompt.trim() ? "可选" : preset?.rolePrompt === prompt ? "预设" : "自定义"}</span>
@@ -158,7 +159,7 @@ export function RoomMembers({ projectId, members, statusFor, hostId, onHost, dis
               rows={8} disabled={disabled} value={prompt}
               placeholder="例如，重点检查边界条件，给出可复现的测试步骤。"
               onChange={e => update({ rolePrompt: e.target.value })} />
-          </details>
+          </details>}
           {invalid && <small>名称需唯一且方便 @点名，请避开空格、标点和“所有人”。</small>}
           {missing && <small>主机未检测到 {brands[m.provider]}，请切换连接。</small>}
         </div>}
