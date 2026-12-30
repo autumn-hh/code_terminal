@@ -157,7 +157,11 @@
 }
 .chat-picker-search:focus-within { box-shadow: inset 0 0 0 1px var(--terminal-accent); }
 .chat-picker-search input { width: 100%; min-width: 0; color: var(--terminal-fg); padding: 0; outline: none; background: transparent; border: 0; }
-.chat-picker-list { min-height: 38px; overflow-y: auto; scrollbar-width: thin; overscroll-behavior: contain; }
+.chat-picker-panel, .chat-picker-list {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--terminal-fg) 34%, transparent) transparent;
+}
+.chat-picker-list { min-height: 38px; overflow-y: auto; overscroll-behavior: contain; }
 .chat-picker-list button {
   width: 100%; min-height: 38px; display: flex; align-items: center; gap: 9px; text-align: left;
   color: inherit; background: transparent; border-radius: var(--ui-radius); padding: 8px 10px; cursor: pointer; line-height: 1.45;
