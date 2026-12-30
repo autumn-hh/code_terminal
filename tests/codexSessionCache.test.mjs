@@ -21,6 +21,24 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+test("permanent deletion survives a stale refresh, preserves same-title entries and isolates providers", async () => {
+  const storage = memoryStorage();
+  const cache = new CodexSessionCache(() => storage);
+  const rows = [session("a", "same"), session("b", "same")];
+  await cache.load(project, async () => rows);
+  const incoming = deferred();
+  const load = cache.load(project, () => incoming.promise, true);
+  cache.remove(project, rows[0]);
+  incoming.resolve(rows);
+  assert.deepEqual(await load, [rows[1]]);
+  assert.deepEqual(new CodexSessionCache(() => storage).get(project), [rows[1]]);
+  const claude = { ...rows[0], provider: "claude" };
+  assert.deepEqual(cache.visible(project, [...rows, claude]), [rows[1], claude]);
+  cache.remove(project, claude);
+  assert.deepEqual(cache.visible(project, [...rows, claude]), [rows[1]]);
+  assert.deepEqual(cache.visible({ ...project, id: "other" }, rows), rows);
+});
+
 test("history persists across cache instances and cached loads do not request it again", async () => {
   const storage = memoryStorage();
   const first = new CodexSessionCache(() => storage);

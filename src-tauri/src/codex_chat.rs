@@ -446,6 +446,48 @@ fn connected_session(project: &str, cwd: &str) -> Result<Arc<Session>, String> {
     Ok(chat)
 }
 
+fn delete_thread(cwd: &str, id: &str, mut rpc: impl FnMut(&str, Value) -> Response) -> Response {
+    let read = rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
+    validate_thread(&read["thread"], cwd, Some(id))?;
+    rpc("thread/delete", json!({"threadId":id}))
+}
+
+fn delete_history(project: &str, cwd: &str, request: &Value) -> Response {
+    let id = request["threadId"].as_str().and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or("历史会话 ID 无效")?.to_string();
+    if request["confirmed"] != true { return Err("请先确认永久删除会话".into()); }
+    match request["provider"].as_str() {
+        Some(provider @ ("claude" | "gemini")) => {
+            claude_chat::delete_history(provider, cwd, &id)?;
+            return Ok(json!({}));
+        }
+        Some("codex") => (),
+        _ => return Err("不支持删除该模型的会话".into()),
+    }
+    // Reserve the ID as for resume, without blocking unrelated projects during RPC.
+    let live = {
+        let mut registry = sessions().lock().unwrap();
+        if !registry.opening.insert(id.clone()) { return Err("会话正在打开或删除，请稍后再试".into()); }
+        registry.live.values().find(|s| s.thread_id.get() == Some(&id)).cloned()
+    };
+    let result = (|| {
+        let _sending = if let Some(chat) = &live {
+            let guard = chat.sending.try_lock().map_err(|_| "会话正在发送消息")?;
+            let stream = chat.stream.lock().unwrap();
+            if stream.active_turn.is_some() || !stream.approvals.is_empty() {
+                return Err("会话正在运行或等待确认，请先结束当前任务".into());
+            }
+            Some(guard)
+        } else { None };
+        let chat = connected_session(project, cwd)?;
+        let response = delete_thread(cwd, &id, |method, params| chat.call(method, params))?;
+        sessions().lock().unwrap().live.retain(|_, s| s.thread_id.get() != Some(&id));
+        Ok(response)
+    })();
+    sessions().lock().unwrap().opening.remove(&id);
+    result
+}
+
 fn open(project: &str, cwd: &str, request: &Value) -> Response {
     let resume = if request["threadId"].is_null() {
         None
@@ -611,6 +653,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
     let images = room_images(uploads, &request)?;
     let cwd = cwd.to_str().ok_or("项目路径无效")?;
     let action = request["action"].as_str().ok_or("缺少对话操作")?;
+    if action == "deleteHistory" { return delete_history(project_id, cwd, &request); }
     if matches!(action, "roomMemory" | "saveRoomMemory") {
         return room_memory::request(project_id, cwd, request);
     }
@@ -760,6 +803,31 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_requires_confirmed_matching_idle_root_thread() {
+        let id = Uuid::new_v4().to_string();
+        assert!(delete_history("project", ".", &json!({"threadId":id,"provider":"codex"})).is_err());
+        assert!(delete_history("project", ".", &json!({"threadId":"../other","provider":"codex","confirmed":true})).is_err());
+        for (thread, allowed) in [
+            (json!({"id":id,"cwd":"."}), true),
+            (json!({"id":id,"cwd":".."}), false),
+            (json!({"id":id,"cwd":".","status":{"type":"active"}}), false),
+            (json!({"id":id,"cwd":".","parentThreadId":"parent"}), false),
+            (json!({"id":Uuid::new_v4().to_string(),"cwd":"."}), false),
+        ] {
+            let mut deleted = false;
+            let result = delete_thread(".", &id, |method, params| {
+                assert_eq!(params["threadId"], id);
+                if method == "thread/read" { return Ok(json!({"thread":thread})); }
+                assert_eq!(method, "thread/delete");
+                deleted = true;
+                Ok(json!({}))
+            });
+            assert_eq!(deleted, allowed);
+            assert_eq!(result.is_ok(), allowed);
+        }
+    }
 
     #[test]
     fn room_images_require_uploaded_files_and_use_native_parts() {

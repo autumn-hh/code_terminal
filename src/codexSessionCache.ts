@@ -36,11 +36,31 @@ function mergeSessions(previous: CodexSessionSummary[], incoming: CodexSessionSu
 }
 
 export class CodexSessionCache {
+  private deleted = new Set<string>();
   private memory = new Map<string, CodexSessionSummary[]>();
   private readKeys = new Set<string>();
   private pending = new Map<string, Promise<CodexSessionSummary[]>>();
 
   constructor(private storage: () => CacheStorage) {}
+
+  private identity(project: ProjectIdentity, session: CodexSessionSummary) {
+    return JSON.stringify([codexSessionProjectKey(project), session.provider ?? "codex", session.id]);
+  }
+
+  visible(project: ProjectIdentity, rows: CodexSessionSummary[]) {
+    return rows.filter(row => !this.deleted.has(this.identity(project, row)));
+  }
+
+  remove(project: ProjectIdentity, session: CodexSessionSummary) {
+    this.deleted.add(this.identity(project, session));
+    if ((session.provider ?? "codex") !== "codex") return;
+    const key = codexSessionProjectKey(project);
+    const sessions = this.visible(project, this.get(project) ?? []);
+    this.memory.set(key, sessions);
+    try {
+      this.storage().setItem(storagePrefix + key, JSON.stringify({ version: 1, sessions }));
+    } catch { /* Keep the in-memory list consistent when storage is unavailable. */ }
+  }
 
   get(project: ProjectIdentity): CodexSessionSummary[] | undefined {
     const key = codexSessionProjectKey(project);
@@ -71,7 +91,7 @@ export class CodexSessionCache {
     const request = Promise.resolve().then(fetchSessions).then(value => {
       const sessions = parseSessions(value);
       if (!sessions) throw new Error("历史会话数据格式无效");
-      const merged = mergeSessions(this.memory.get(key) ?? [], sessions);
+      const merged = this.visible(project, mergeSessions(this.memory.get(key) ?? [], sessions));
       this.memory.set(key, merged);
       try {
         this.storage().setItem(storagePrefix + key, JSON.stringify({ version: 1, sessions: merged }));

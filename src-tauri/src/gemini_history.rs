@@ -66,8 +66,12 @@ fn files(cwd: &str) -> Vec<(u64, PathBuf)> {
     let Some(root) = config_dir() else {
         return vec![];
     };
+    files_in(&root, cwd)
+}
+
+fn files_in(root: &Path, cwd: &str) -> Vec<(u64, PathBuf)> {
     let mut files = Vec::new();
-    for dir in project_dirs(&root, cwd) {
+    for dir in project_dirs(root, cwd) {
         let chats = dir.join("chats");
         if ![&dir, &chats]
             .iter()
@@ -273,6 +277,35 @@ pub(super) fn models(cwd: &str) -> Value {
     json!(ids)
 }
 
+pub(super) fn delete(cwd: &str, id: &str) -> Result<(), String> {
+    delete_in(&config_dir().ok_or("未找到 Gemini 配置目录")?, cwd, id)
+}
+
+fn delete_in(root: &Path, cwd: &str, id: &str) -> Result<(), String> {
+    let id = Uuid::parse_str(id).map_err(|_| "Gemini 会话 ID 无效")?.to_string();
+    if !super::claude_chat::history_directory(root)
+        || !super::claude_chat::history_directory(&root.join("tmp"))
+    {
+        return Err("Gemini 历史目录不可用或包含链接".into());
+    }
+    let expected = hash(cwd);
+    let mut removed = false;
+    // Migration can leave both a legacy JSON and a JSONL file for one UUID.
+    let mut seen = HashSet::new();
+    for (_, path) in files_in(root, cwd) {
+        if !seen.insert(path.clone())
+            || !path.ancestors().skip(1).take(2).all(super::claude_chat::history_directory)
+            || transcript(&path, &expected, Some(&id), true).is_none()
+        {
+            continue;
+        }
+        fs::remove_file(&path).map_err(|e| format!("无法删除 Gemini 会话：{e}"))?;
+        removed = true;
+    }
+    if !removed { return Err("未找到当前项目的 Gemini 会话".into()); }
+    Ok(())
+}
+
 pub(super) fn restore(cwd: &str, id: &str) -> Response {
     let expected = hash(cwd);
     let s = files(cwd)
@@ -315,6 +348,30 @@ pub(super) fn restore(cwd: &str, id: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_gemini_json_and_jsonl_only_for_requested_project_and_id() {
+        let id = Uuid::new_v4().to_string();
+        let root = env::temp_dir().join(&id);
+        let cwd = root.to_str().unwrap();
+        let chats = root.join("tmp").join(hash(cwd)).join("chats");
+        fs::create_dir_all(&chats).unwrap();
+        let mut row = json!({"sessionId":id,"projectHash":hash(cwd),
+            "messages":[{"type":"user","content":"fixture"}]});
+        let old = chats.join("session-test.json");
+        let new = chats.join("session-test.jsonl");
+        fs::write(&old, row.to_string()).unwrap();
+        fs::write(&new, row.to_string()).unwrap();
+        let other = chats.join("session-other.json");
+        row["projectHash"] = json!(hash("other"));
+        fs::write(&other, row.to_string()).unwrap();
+        assert!(delete_in(&root, cwd, &Uuid::new_v4().to_string()).is_err());
+        assert!(delete_in(&root, cwd, "../bad").is_err());
+        assert!(old.is_file() && new.is_file());
+        delete_in(&root, cwd, &id).unwrap();
+        assert!(!old.exists() && !new.exists() && other.is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn gemini_legacy_and_jsonl_project_isolation() {

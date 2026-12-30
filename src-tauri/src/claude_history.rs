@@ -213,6 +213,20 @@ pub(super) fn list(cwd: &str) -> Value {
     )
 }
 
+pub(super) fn delete(cwd: &str, id: &str) -> Result<(), String> {
+    delete_in(&project_dir(cwd).ok_or("未找到 Claude 配置目录")?, cwd, id)
+}
+
+fn delete_in(dir: &Path, cwd: &str, id: &str) -> Result<(), String> {
+    let id = Uuid::parse_str(id).map_err(|_| "Claude 会话 ID 无效")?.to_string();
+    if !dir.ancestors().take(3).all(super::claude_chat::history_directory) {
+        return Err("Claude 历史目录不可用或包含链接".into());
+    }
+    let path = dir.join(format!("{id}.jsonl"));
+    transcript(&path, cwd, &id, false).ok_or("未找到当前项目的 Claude 会话")?;
+    fs::remove_file(path).map_err(|e| format!("无法删除 Claude 会话：{e}"))
+}
+
 pub(super) fn restore(cwd: &str, id: &str) -> Response {
     let path = project_dir(cwd)
         .ok_or("未找到 Claude 配置目录")?
@@ -226,6 +240,26 @@ pub(super) fn restore(cwd: &str, id: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_only_the_matching_claude_transcript() {
+        let id = Uuid::new_v4().to_string();
+        let root = env::temp_dir().join(&id);
+        let dir = root.join("projects/fixture");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.jsonl"));
+        let row = json!({"sessionId":id,"cwd":".","type":"user","message":{"content":"test"}});
+        fs::write(&path, row.to_string()).unwrap();
+        let other = dir.join(format!("{}.jsonl", Uuid::new_v4()));
+        fs::write(&other, "other").unwrap();
+        assert!(delete_in(&dir, "..", &id).is_err());
+        assert!(delete_in(&dir, ".", "../bad").is_err());
+        assert!(path.is_file());
+        delete_in(&dir, ".", &id).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(other).unwrap(), "other");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn restore_claude_model_when_aliases_are_implicit() {

@@ -1,5 +1,5 @@
 import { mergeTurn, receive, type ChatEvent, type Stream, type Turn } from "./chatStream.js";
-import { imagesFor, memberKey, promptFor, type Job, type Member, type Post, type ProjectMemory, type Room } from "./roomLogic.js";
+import { attachmentsFor, memberKey, promptFor, type Job, type Member, type Post, type ProjectMemory, type Room } from "./roomLogic.js";
 
 type Snapshot = {
   sessionId: string;
@@ -130,9 +130,10 @@ export class RoomSessions {
     };
     const send = (target: Session) => {
       check();
-      const images = imagesFor(room, member, target.seen);
+      const { images, files } = attachmentsFor(room, member, target.seen) ?? {};
+      const prompt = promptFor(room, member, job, target.seen, memories, full);
       return call<{ turn: Turn }>("send", {
-        sessionId: target.sessionId, text: promptFor(room, member, job, target.seen, memories, full), model,
+        sessionId: target.sessionId, text: files?.length ? [prompt, "本次上传的附件路径", ...files].join("\n") : prompt, model,
         ...(images?.length ? { images } : {}),
         discussion: true, approvalMode: full ? "yolo" : provider === "gemini" ? "plan" : undefined,
       });

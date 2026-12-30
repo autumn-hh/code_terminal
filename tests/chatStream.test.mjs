@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeTurn, receive, restoreUsage } from "../.test-dist/chatStream.js";
+import { contextPercent, mergeTurn, receive, restoreUsage } from "../.test-dist/chatStream.js";
+
+test("context ring uses the current window rather than cumulative usage and handles missing capacity", () => {
+  const usage = { total: { totalTokens: 950000 }, last: { totalTokens: 12500 }, modelContextWindow: 100000 };
+  assert.equal(contextPercent(usage), 12.5);
+  assert.equal(contextPercent({ ...usage, modelContextWindow: 100 }), 100);
+  assert.equal(contextPercent({ ...usage, modelContextWindow: 0 }), undefined);
+  assert.equal(contextPercent({ ...usage, modelContextWindow: null }), undefined);
+  assert.equal(contextPercent({ ...usage, last: { totalTokens: 0 } }), 0);
+});
 import { observeTurn } from "../.test-dist/chatPanes.js";
 import { groupActivities, searchActivities, questionReply, messageImages } from "../.test-dist/chatActivities.js";
 
@@ -305,6 +314,25 @@ test("room images use the selected audience and stay out of other prompts and la
   assert.equal(acceptsImages({ ...a, provider: "dsh" }, []), false);
   assert.equal(acceptsImages(a, [a.model]), false);
   assert.equal(acceptsImages(b, []), true);
+});
+
+test("room uploads route document paths and image parts only with the intended message", async () => {
+  const { room, pool, requests } = discussionFixture("codex", undefined, false, "direct");
+  const [a, b] = room.members;
+  const files = ["/uploads/file-report.pdf"];
+  const images = ["/uploads/file-shot.png"];
+  room.posts = [directMessage(room, "@" + a.name, [], undefined, [b.id], images, files).post];
+  assert.deepEqual(room.posts[0].files, files);
+  assert.equal(room.posts[0].text, "请分析附件内容。");
+  await pool.speak(room, a, { id: a.id, round: 1 }, new AbortController().signal, () => {});
+  room.posts.push(directMessage(room, "follow up", [b.id]).post);
+  await pool.speak(room, b, { id: b.id, round: 1 }, new AbortController().signal, () => {});
+  const [first, second] = requests("send");
+  assert.ok(first.text.includes(files[0]));
+  assert.deepEqual(first.images, images);
+  assert.equal(second.images, undefined);
+  assert.equal(second.text, "follow up");
+  pool.clear();
 });
 
 test("all image recipients get the original files, including a later targeted regeneration", async () => {

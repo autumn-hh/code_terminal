@@ -29,7 +29,7 @@ function readRooms(key: string): Room[] {
     return Array.isArray(saved) ? saved.filter(r => typeof r?.id === "string" && Array.isArray(r.posts) &&
       r.posts.every((p: Room["posts"][number]) => typeof p?.text === "string" && typeof p.name === "string" && (!p.provider || typeof p.provider === "string") && (!p.role || typeof p.role === "string") &&
         (!p.quote || (typeof p.quote.name === "string" && typeof p.quote.text === "string")) &&
-        [p.to, p.audience, p.images].every(ids => ids === undefined || (Array.isArray(ids) && ids.every(id => typeof id === "string")))) &&
+        [p.to, p.audience, p.images, p.files].every(ids => ids === undefined || (Array.isArray(ids) && ids.every(id => typeof id === "string")))) &&
       Array.isArray(r.members) && r.members.length >= 2 && r.members.length <= 5 &&
       r.members.every((m: Member) => m && typeof m.id === "string" && typeof m.provider === "string" && Object.hasOwnProperty.call(brands, m.provider) && typeof m.name === "string" && typeof m.model === "string" && typeof m.role === "string") &&
       typeof r.mode === "string" && Object.hasOwnProperty.call(modes, r.mode) && Number.isInteger(r.rounds)) : [];
@@ -91,7 +91,8 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
   const [draft, setDraft] = useState("");
   const attachments = useRoomImages();
   const hasImages = attachments.images.length > 0;
-  const hasDraft = !!draft || !!quote || hasImages || attachments.busy;
+  const hasAttachments = hasImages || attachments.documents.length > 0;
+  const hasDraft = !!draft || !!quote || hasAttachments || attachments.busy;
   const votes = useRef(new Set<string>());
   const log = useRef<HTMLDivElement>(null);
   const settings = useRef<HTMLDialogElement>(null);
@@ -232,10 +233,10 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
     setPartial(""); setPaused(false); setError(""); setQueue(next);
   }
   function send() {
-    const text = draft.trim() || (hasImages ? "请分析图片内容。" : "");
+    const text = draft.trim() || (attachments.documents.length ? "请分析附件内容。" : hasImages ? "请分析图片内容。" : "");
     if (!text || attachments.busy) return;
     try {
-      const delivery = direct ? directMessage(room, draft, once, quote, pinned, attachments.images) : undefined;
+      const delivery = direct ? directMessage(room, draft, once, quote, pinned, attachments.images, attachments.documents) : undefined;
       const planned = delivery?.jobs ?? schedule(room, text, recipient);
       const skipped = hasImages ? room.members.filter(m => planned.some(j => j.id === m.id) && !acceptsImages(m, textOnly)) : [];
       const warning = skipped.map(m => m.name).join("、") + " 不支持图片输入。";
@@ -262,7 +263,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
       } else {
         const audience = room.members.filter(m => next.some(j => j.id === m.id)).map(memberKey);
         update({ posts: [...room.posts, { name: "我", text: message,
-          ...(hasImages ? { images: attachments.images, audience } : {}) }] });
+          ...(hasAttachments ? { images: attachments.images, files: attachments.documents, audience } : {}) }] });
       }
       attachments.clear();
       choose({ type: "sent" });
@@ -453,7 +454,7 @@ export default function ChatRoom({ projectId, seeds, canHandoff, onHandoff }: Pr
               {room.members.map(m => <option value={m.id} key={m.id}>@{m.name}</option>)}
             </select>}
             {attachments.picker(projectId)}
-            <button className="room-send" disabled={attachments.busy || (!draft.trim() && !hasImages)} onClick={send}><ArrowUp size={16}/>{locked ? "插话" : "发送"}</button>
+            <button className="room-send" disabled={attachments.busy || (!draft.trim() && !hasAttachments)} onClick={send}><ArrowUp size={16}/>{locked ? "插话" : "发送"}</button>
           </div>
           {direct && room.shared && <small className="room-progress">共享期间的消息和回复（含点名消息）可供其他成员后续参考。</small>}
         </footer>

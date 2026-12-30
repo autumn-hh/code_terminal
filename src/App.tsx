@@ -285,6 +285,10 @@ export function App() {
   const [loadingCodexSessionProjectIds, setLoadingCodexSessionProjectIds] = useState<Set<string>>(new Set());
   const [codexSessionErrors, setCodexSessionErrors] = useState<Record<string, string | null>>({});
   const [selectedCodexSessionId, setSelectedCodexSessionId] = useState<string | null>(null);
+  const historyDialog = useRef<HTMLDialogElement>(null);
+  const [deletion, setDeletion] = useState<{ project: WorkbenchState["projects"][number]; session: CodexSessionSummary }>();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const [expandedSessionProjectId, setExpandedSessionProjectId] = useState<string | null>(null);
   const [terminalAppearance, setTerminalAppearance] = useState<TerminalAppearanceSettings>(
     readStoredTerminalAppearance,
@@ -900,7 +904,7 @@ export function App() {
         const reason = failure.reason;
         setCodexSessionErrors((current) => ({ ...current, [key]: String(reason) }));
       }
-      setCodexSessionsByProject((current) => ({ ...current, [key]: sessions }));
+      setCodexSessionsByProject((current) => ({ ...current, [key]: codexSessionCache.visible(project, sessions) }));
     } catch (err) {
       setCodexSessionErrors((current) => ({ ...current, [key]: String(err) }));
     } finally {
@@ -910,6 +914,48 @@ export function App() {
         return next;
       });
     }
+  }
+
+  async function deleteSession() {
+    if (!deletion || deleting) return;
+    const { project, session } = deletion;
+    const provider = session.provider ?? "codex";
+    const pane = projectChats(chatStates, project.id).find(session.id, provider);
+    if (pane !== undefined && protectedChat(chatStates[paneKey(project.id, pane)])) {
+      setDeleteError("请先结束当前任务、处理待确认项或保存输入框草稿，再删除此会话。");
+      return;
+    }
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      await invoke("codex_chat", { projectId: project.id, request: {
+        action: "deleteHistory", provider, threadId: session.id, confirmed: true,
+      } });
+      const key = codexSessionProjectKey(project);
+      codexSessionCache.remove(project, session);
+      setCodexSessionsByProject(prev => ({ ...prev, [key]: codexSessionCache.visible(project,
+        prev[key] ?? codexSessionCache.get(project) ?? []) }));
+      for (const slot of panes) {
+        const binding = paneKey(project.id, slot);
+        const storageKey = "code-terminal.chat." + binding + (provider === "codex" ? "" : "." + provider);
+        try {
+          if (JSON.parse(sessionStorage.getItem(storageKey) || "null")?.threadId === session.id) sessionStorage.removeItem(storageKey);
+          localStorage.removeItem(storageKey + ".sandbox." + session.id);
+        } catch { /* Session storage may be disabled. */ }
+        if (slot !== pane) continue;
+        setChatTargets(prev => ({ ...prev, [binding]: { projectId: project.id, provider, serial: (prev[binding]?.serial ?? 0) + 1 } }));
+        setChatStates(prev => ({ ...prev, [binding]: { provider, busy: false, pending: false } }));
+      }
+      if (provider === "codex") {
+        setSelectedCodexSessionId(prev => prev === session.id ? null : prev);
+        setSessionResumeRequest(prev => prev?.sessionId === session.id ? null : prev);
+        try { localStorage.removeItem("code-terminal.chat." + project.id + ".codex.usage." + session.id); } catch { /* Optional cache */ }
+      }
+      historyDialog.current?.close();
+      setDeletion(undefined);
+    } catch (err) {
+      setDeleteError("删除失败，" + String(err));
+    } finally { setDeleting(false); }
   }
 
   async function selectProject(projectId: string) {
@@ -1837,8 +1883,14 @@ export function App() {
                               <span>{session.provider === "claude" ? "Claude · " : session.provider === "gemini" ? "Gemini · " : ""}{session.title}</span>
                               <small>{formatRelativeTime(session.updatedAt)}前</small>
                             </button>
-                            {!isTauriRuntime() && (session.provider ?? "codex") === "codex" && <CopySessionLink projectId={project.id}
-                              sessionId={session.id} title={session.title} />}
+                            <div className="session-row-actions">
+                              {!isTauriRuntime() && (session.provider ?? "codex") === "codex" && <CopySessionLink projectId={project.id}
+                                sessionId={session.id} title={session.title} />}
+                              <button type="button" className="session-delete" title="删除历史会话" aria-label={"删除历史会话 " + session.title}
+                                aria-haspopup="dialog" onClick={() => {
+                                  setDeleteError(""); setDeletion({ project, session }); historyDialog.current?.showModal();
+                                }}><Trash2 size={15}/></button>
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -1875,6 +1927,21 @@ export function App() {
         </aside>
       )}
 
+      <dialog className="history-delete-dialog" ref={historyDialog} aria-labelledby="history-delete-title"
+        onCancel={e => { if (deleting) e.preventDefault(); }} onClose={() => setDeletion(undefined)}>
+        <h3 id="history-delete-title">永久删除这条会话？</h3>
+        {deletion && <>
+          <small>{deletion.project.name} · {({ codex: "Codex", claude: "Claude", gemini: "Gemini" })[deletion.session.provider ?? "codex"]}</small>
+          <p className="history-delete-name">{deletion.session.title}</p>
+          <small>{deletion.session.id}</small>
+        </>}
+        <p>将同时删除模型客户端的原始会话记录，无法撤销。项目文件和已上传的附件会保留。</p>
+        {deleteError && <p role="alert">{deleteError}</p>}
+        <footer>
+          <button type="button" disabled={deleting} onClick={() => historyDialog.current?.close()}>取消</button>
+          <button type="button" disabled={deleting} onClick={() => void deleteSession()}>{deleting ? "正在删除…" : "永久删除"}</button>
+        </footer>
+      </dialog>
       <section className="workspace">
         {!hasCustomWindowChrome && (
           <header className="workspace-bar">

@@ -51,6 +51,11 @@
   border-color: color-mix(in srgb, var(--terminal-accent) 62%, var(--terminal-border));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--terminal-accent) 10%, transparent);
 }
+.chat-editor[data-dragging="true"] {
+  border-color: var(--terminal-accent);
+  outline: 2px dashed var(--terminal-accent);
+  outline-offset: -5px;
+}
 .chat-editor textarea {
   display: block;
   width: 100%;
@@ -152,12 +157,13 @@
 .chat-picker-list button[aria-pressed=true] small { font-weight: 400; }
 .chat-picker-list button[aria-pressed=true] svg:last-child { color: var(--terminal-accent); }
 .chat-bottom .chat-latest { position: absolute; top: -38px; left: calc(50% - 17px); box-shadow: var(--ui-shadow); border: 1px solid var(--ui-line); }
-.chat-files button { background: var(--terminal-panel); flex: none; max-width: 200px; }
+.chat-file { display: flex; flex: none; align-items: center; gap: 6px; padding-inline-start: 6px; max-width: min(240px, 100%); border-radius: var(--ui-radius); background: var(--terminal-panel); }
+.chat-file button { flex: none; }
 .chat-image { display: block; max-width: 100%; min-height: 20px; }
 .chat-image img { display: block; max-width: 100%; max-height: 60vh; object-fit: contain; border-radius: 6px; }
 .chat-files .chat-image { flex: none; width: 30px; }
 .chat-files .chat-image img { width: 30px; height: 26px; }
-.chat-files span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
+.chat-file > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-meta, .chat-progress { color: var(--terminal-muted); font-size: 12px; text-align: center; overflow-wrap: anywhere; line-height: 1.5; }
 .chat-compose-bar {
   display: flex;
@@ -215,6 +221,8 @@
   .chat-actions:has(.chat-primary:not(:only-child)) { flex-basis: 100%; justify-content: flex-end; flex-wrap: wrap; }
 }
 .chat-bottom .chat-editor { flex-shrink: 1; min-height: 0; }
+.context-ring { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: 6px; vertical-align: middle; white-space: nowrap; color: var(--terminal-fg); }
+.context-ring svg { color: var(--terminal-accent); }
 .chat-meta[data-usage] { font-variant-numeric: tabular-nums; }
 .touch-keyboard-open .chat-meta:not([data-usage]) { display: none; }
 .touch-keyboard-open .chat-bottom { max-height: 80%; }

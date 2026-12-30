@@ -4,7 +4,7 @@ import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
 import { ChatImage, ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
-import { mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
+import { contextPercent, mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
 import { paneKey, panes, type Pane } from "./chatPanes";
 import type { Project } from "./types";
 import { ChatPicker } from "./ChatPicker";
@@ -193,6 +193,10 @@ export function CodexChat({
   const editorId = useId();
   const [composerExpanded, setComposerExpanded] = useState(true);
   const [paths, setPaths] = useState<string[]>([]);
+  const [uploadStatus, setUploadStatus] = useState("");
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const uploading = useRef<AbortController>();
+  useEffect(() => () => uploading.current?.abort(), []);
   const [model, setModel] = useState(target?.initialModel ?? "");
   const [loadingModels, setLoadingModels] = useState(false);
   const [models, setModels] = useState<Model[]>(() => cachedModels(catalog));
@@ -271,7 +275,7 @@ export function CodexChat({
   }, [stream.retry]);
   const prompt = stream.pending[0];
   const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
-  const hasDraft = !!draft || !!paths.length;
+  const hasDraft = !!draft || !!paths.length || !!uploadStatus;
   const live = useRef(false);
   live.current = !!active || busy || !!prompt;
   // Publish only phase changes, never message text or individual token deltas.
@@ -560,7 +564,7 @@ export function CodexChat({
     });
   }
   function send(answer?: string, answered?: () => void) {
-    if (missing || (active && !codex) || offline || prompt || (!answer && !draft.trim() && !paths.length)) return;
+    if (missing || (active && !codex) || offline || prompt || (!answer && (uploading.current || (!draft.trim() && !paths.length)))) return;
     void run(async () => {
       let sessionId = session;
       if (!sessionId) {
@@ -591,19 +595,40 @@ export function CodexChat({
       if (input.current?.closest(".is-selected") && !input.current.closest("[hidden]")) input.current.focus();
     });
   }
-  function attach(files: File[]) {
+  async function attach(files: File[]) {
+    if (!files.length) return;
+    if (locked.current || uploading.current) {
+      setError("请等待当前操作完成后再添加文件。");
+      return;
+    }
     if (files.length > 10) {
       setError("每次最多选择 10 个文件");
       return;
     }
-    void run(async () => {
-      for (const file of files) {
-        const path = await uploadAttachment(file);
-        setPaths((old) => [...old, path]);
+    const controller = new AbortController();
+    uploading.current = controller;
+    setError("");
+    const failed: string[] = [];
+    for (const [index, file] of files.entries()) {
+      const label = "上传 " + (index + 1) + "/" + files.length + " · " + file.name;
+      setUploadStatus(label);
+      try {
+        const path = await uploadAttachment(file, percent => {
+          if (!controller.signal.aborted) setUploadStatus(label + " · " + percent + "%");
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        setPaths(old => [...old, path]);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        failed.push(file.name + " · " + String(err));
       }
-    });
+    }
+    uploading.current = undefined;
+    setUploadStatus("");
+    if (failed.length) setError(failed.join("；"));
   }
   const usage = stream.usage;
+  const percent = contextPercent(usage);
   const modelName = (value: string) => provider === "claude" && claudeModels[value]
     ? (value ? "" : "默认 · ") + claudeModels[value] : value || "默认模型";
   const modelCaption = modelName(model);
@@ -682,20 +707,37 @@ export function CodexChat({
           />
         )}
         {codex && mcpOpen && session && !prompt && <McpPanel key={session} sessionId={session} call={call} active={!!active || busy} close={() => setMcpOpen(false)} />}
-        <div id={editorId} className="chat-editor" hidden={!composerExpanded}>
+        <div id={editorId} className="chat-editor" hidden={!composerExpanded}
+          aria-busy={!!uploadStatus} data-dragging={draggingFiles}
+          onDragOver={event => {
+            if (!event.dataTransfer.types.includes("Files")) return;
+            event.preventDefault();
+            const allowed = !busy && !uploading.current;
+            event.dataTransfer.dropEffect = allowed ? "copy" : "none";
+            setDraggingFiles(allowed);
+          }}
+          onDragLeave={event => {
+            if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDraggingFiles(false);
+          }}
+          onDrop={event => {
+            setDraggingFiles(false);
+            if (!event.dataTransfer.types.includes("Files")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            void attach(Array.from(event.dataTransfer.files));
+          }}>
+          {uploadStatus && <div className="chat-progress" role="status">{uploadStatus}</div>}
           {!!paths.length && (
             <div className="chat-files">
               {paths.map((path, i) => (
-                <button
-                  key={path}
-                  title={path}
-                  disabled={busy}
-                  onClick={() => setPaths(paths.filter((_, at) => at !== i))}
-                >
-                  {/\.(png|jpe?g|webp|gif)$/i.test(path) && <ChatImage path={path} projectId={project.id} />}
-                  <span>{path}</span>
-                  <X size={14} />
-                </button>
+                <div key={path} className="chat-file" title={path}>
+                  {/\.(png|jpe?g|webp|gif)$/i.test(path) && <ChatImage path={path} projectId={project.id} zoomable />}
+                  <span>{path.split(/[\\/]/).pop()}</span>
+                  <button type="button" disabled={busy} aria-label={"移除附件 " + path}
+                    onClick={() => setPaths(old => old.filter((_, at) => at !== i))}>
+                    <X size={14} />
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -703,14 +745,14 @@ export function CodexChat({
             ref={input}
             rows={2}
             aria-label={"发送给 " + name}
-            placeholder={active && codex ? "追加指令，按 Enter 插入当前任务" : "发送消息或描述任务"}
+            placeholder={active && codex ? "追加指令，按 Enter 插入当前任务" : "发送消息或拖入文件和图片"}
             value={draft}
             readOnly={busy}
             onChange={(e) => setDraft(e.target.value)}
             onPaste={(e) => {
               if (e.clipboardData.files.length) {
                 e.preventDefault();
-                attach(Array.from(e.clipboardData.files));
+                void attach(Array.from(e.clipboardData.files));
               }
             }}
             onKeyDown={(e) => {
@@ -727,14 +769,14 @@ export function CodexChat({
               multiple
               ref={upload}
               onChange={(e) => {
-                attach(Array.from(e.target.files ?? []));
+                void attach(Array.from(e.target.files ?? []));
                 e.target.value = "";
               }}
             />
             <button
-              disabled={busy}
+              disabled={busy || !!uploadStatus}
               className="chat-add"
-              title="添加文件路径"
+              title="添加文件或图片，也可拖入输入框。每次最多 10 个，单个不超过 25 MB。"
               aria-label="添加文件"
               onClick={() => upload.current?.click()}
             >
@@ -851,7 +893,7 @@ export function CodexChat({
               {active && codex && (
                 <button
                   type="button"
-                  disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
+                  disabled={missing || !!offline || busy || !!uploadStatus || !!prompt || (!draft.trim() && !paths.length)}
                   title="强制插入当前任务（Enter）"
                   aria-label="强制插入消息"
                   onClick={() => send()}
@@ -872,7 +914,7 @@ export function CodexChat({
               ) : (
                 <button
                   className="chat-primary"
-                  disabled={missing || !!offline || busy || !!prompt || (!draft.trim() && !paths.length)}
+                  disabled={missing || !!offline || busy || !!uploadStatus || !!prompt || (!draft.trim() && !paths.length)}
                   onClick={() => send()}
                   aria-label="发送"
                 >
@@ -912,6 +954,14 @@ export function CodexChat({
                 用量 {usage.total.totalTokens.toLocaleString()} tok · 上下文{" "}
                 {usage.last.totalTokens.toLocaleString()}
                 {usage.modelContextWindow ? " / " + usage.modelContextWindow.toLocaleString() : ""}
+                {percent !== undefined && <span className="context-ring" role="meter" aria-label="上下文已用"
+                  aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={percent + "%"}
+                  title={"上下文已用 " + percent + "%，剩余 " + Number((100 - percent).toFixed(1)) + "%"}>
+                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
+                    <circle cx="10" cy="10" r="8" opacity=".22"/>
+                    <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray={percent + " 100"} transform="rotate(-90 10 10)"/>
+                  </svg>{percent}%
+                </span>}
               </>
             ) : (
               <span title="等待 Codex 返回用量。Enter 发送，Shift+Enter 换行">用量 — tok · 上下文 — / —</span>

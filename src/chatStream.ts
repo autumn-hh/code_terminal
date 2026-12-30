@@ -36,6 +36,12 @@ type Usage = {
   modelContextWindow: number | null;
 };
 
+export function contextPercent(usage?: Usage) {
+  const limit = usage?.modelContextWindow;
+  if (!usage || !limit || limit <= 0) return undefined;
+  return Math.min(100, Math.max(0, Math.round(usage.last.totalTokens * 1000 / limit) / 10));
+}
+
 function validUsage(value?: Usage | null): value is Usage {
   return !!value && Number.isSafeInteger(value.total?.totalTokens) && value.total.totalTokens >= 0 &&
     Number.isSafeInteger(value.last?.totalTokens) && value.last.totalTokens >= 0 &&

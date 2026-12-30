@@ -18,6 +18,9 @@ export function RoomPost({ post, index, room, actions }: { post: Post; index: nu
       <strong>{post.quote.name}</strong> {post.quote.text}
     </blockquote>}
     {post.text}
+    {post.files?.map((path, i) => <small className="room-post-to" key={i} title={path}>
+      附件 · {path.split(/[\\/]/).pop()?.replace(/^file-/, "")}
+    </small>)}
     {!!post.images?.length && <div className="room-post-images">
       {post.images.map((path, i) => <ChatImage key={i} path={path} projectId={actions.projectId} zoomable alt={"图片 " + (i + 1)} />)}
     </div>}

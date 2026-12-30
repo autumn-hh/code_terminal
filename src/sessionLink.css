@@ -4,6 +4,32 @@
   align-items: center;
   min-width: 0;
 }
+.session-row-actions { display: flex; align-items: center; position: relative; }
+.session-row-actions .session-link-feedback { position: absolute; right: 0; top: 100%; z-index: 2; width: 180px; background: var(--app-sidebar-strong); }
+.session-delete {
+  display: grid; place-items: center; width: 30px; height: 32px; padding: 0; border: 0; border-radius: 6px;
+  color: var(--app-muted); background: transparent; cursor: pointer;
+}
+.session-delete:hover, .session-delete:focus-visible { background: color-mix(in srgb, #dc3545 14%, transparent); color: #dc3545; }
+.session-delete:focus-visible { outline: 2px solid currentColor; }
+@media (hover: hover) and (pointer: fine) {
+  .project-session-row:not(:hover):not(:focus-within) .session-delete { opacity: 0; }
+}
+@media (pointer: coarse) { .session-delete { width: 44px; height: 44px; } }
+.history-delete-dialog {
+  width: min(400px, 90vw); padding: 20px; border: 1px solid var(--app-border); border-radius: 14px;
+  background: var(--app-sidebar); color: var(--app-text); overflow-wrap: anywhere; font-size: 14px;
+}
+.history-delete-dialog::backdrop { background: #0006; }
+.history-delete-dialog h3 { margin: 0 0 14px; }
+.history-delete-dialog small { color: var(--app-muted); }
+.history-delete-name { font-weight: 600; max-height: 20vh; overflow: auto; margin: 6px 0; }
+.history-delete-dialog [role=alert] { color: color-mix(in srgb, #dc3545 75%, var(--app-text)); }
+.history-delete-dialog footer { display: flex; gap: 10px; justify-content: flex-end; }
+.history-delete-dialog button { border: 1px solid var(--app-border); background: var(--app-sidebar-strong); color: inherit; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+.history-delete-dialog button:last-child { color: white; background: #bf283a; }
+.history-delete-dialog button:enabled:hover { filter: brightness(1.12); }
+.history-delete-dialog button:disabled { opacity: .6; cursor: wait; }
 .session-link-copy {
   display: grid;
   place-items: center;

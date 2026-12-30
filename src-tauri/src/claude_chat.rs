@@ -75,6 +75,37 @@ pub(super) fn close_project(project: &str) {
         .retain(|_, chat| chat.project != project);
 }
 
+// A restored transcript must not be inserted after its history entry was deleted.
+static HISTORY: Mutex<()> = Mutex::new(());
+
+pub(super) fn history_directory(path: &std::path::Path) -> bool {
+    let Ok(meta) = path.symlink_metadata() else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return false; } // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    path.is_absolute() && meta.is_dir()
+}
+
+pub(super) fn delete_history(provider: &str, cwd: &str, id: &str) -> Result<(), String> {
+    let id = Uuid::parse_str(id).map_err(|_| "CLI 会话 ID 无效")?.to_string();
+    let matches = |chat: &Chat| chat.provider == provider && chat.native_id == id
+        && (chat.cwd == cwd || super::same_workspace(&chat.cwd, cwd));
+    let _history = HISTORY.lock().unwrap();
+    let mut all = registry().lock().unwrap();
+    if all.values().any(|chat| matches(chat) && chat.stream.active_turn.is_some()) {
+        return Err("会话正在运行，请先等待回复完成或停止该会话".into());
+    }
+    match provider {
+        "claude" => super::claude_history::delete(cwd, &id)?,
+        "gemini" => super::gemini_history::delete(cwd, &id)?,
+        _ => return Err("不支持删除该模型的会话".into()),
+    }
+    all.retain(|_, chat| !matches(chat));
+    Ok(())
+}
+
 pub(super) fn request(
     provider: &str,
     project: &str,
@@ -89,6 +120,7 @@ pub(super) fn request(
     {
         return Err("讨论需要支持该模式的新会话".into());
     }
+    let _history = (action == "open" && !r["threadId"].is_null()).then(|| HISTORY.lock().unwrap());
     let history = if action == "open" && matches!(provider, "claude" | "gemini") && !r["threadId"].is_null() {
         let id = Uuid::parse_str(r["threadId"].as_str().unwrap_or_default()).map_err(|_| "CLI 会话 ID 无效")?.to_string();
         let data = match provider {
