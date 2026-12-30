@@ -12,10 +12,10 @@ import { ChatImageViewer } from "./ChatImageViewer";
 
 const ImageProject = createContext("");
 
-export function ChatImage({ path, alt = "图片", projectId }: { path: string; alt?: string; projectId?: string }) {
+export function ChatImage({ path, alt = "图片", projectId, zoomable }: { path: string; alt?: string; projectId?: string; zoomable?: boolean }) {
   const project = useContext(ImageProject);
   const id = projectId || project;
-  return <ImagePreview key={id + "\0" + path} id={id} path={path} alt={alt} thumbnail={!!projectId} />;
+  return <ImagePreview key={id + "\0" + path} id={id} path={path} alt={alt} thumbnail={!!projectId && !zoomable} />;
 }
 
 function ImagePreview({ id, path, alt, thumbnail }: { id: string; path: string; alt: string; thumbnail: boolean }) {

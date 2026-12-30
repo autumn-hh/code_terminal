@@ -562,11 +562,53 @@ pub(crate) fn close_project(project_id: &str) {
     drop(removed);
 }
 
+// Only accept files produced by save_attachment. Never let a model request arbitrary local files.
+fn room_images(uploads: &Path, request: &Value) -> Result<Vec<String>, String> {
+    let Some(images) = request.get("images") else { return Ok(Vec::new()) };
+    let paths = images.as_array().ok_or("无效的图片列表")?;
+    if paths.is_empty() { return Ok(Vec::new()); }
+    if request["action"] != "send" || request["discussion"] != true || paths.len() > 10 {
+        return Err("聊天室每条消息最多发送 10 张图片".into());
+    }
+    let invalid = "请重新上传图片，文件已失效或不在上传目录内";
+    let root = uploads.canonicalize().map_err(|_| invalid)?;
+    let mut remaining = super::attachments::MAX_ATTACHMENT_BYTES as u64;
+    let mut result = Vec::new();
+    for path in paths {
+        let path = path.as_str().ok_or(invalid)?;
+        let file = super::attachments::local_image_path(uploads, path).map_err(|_| invalid)?;
+        let dir = file.parent().ok_or(invalid)?;
+        if dir.parent() != Some(root.as_path())
+            || !dir.file_name().and_then(|s| s.to_str()).is_some_and(|s| Uuid::parse_str(s).is_ok())
+            || !file.file_name().is_some_and(|s| s.to_string_lossy().starts_with("file-")) {
+            return Err(invalid.into());
+        }
+        remaining = remaining.checked_sub(file.metadata().map_err(|_| invalid)?.len())
+            .ok_or("图片合计不能超过 25 MB")?;
+        let url = super::attachments::read_image(&file)?;
+        // Avoid echoing large data URLs through the Codex app-server event stream.
+        if request["provider"] == "codex" || request["provider"].is_null() {
+            let native = file.to_str().ok_or(invalid)?;
+            result.push(native.strip_prefix(r"\\?\").unwrap_or(native).to_owned());
+        } else {
+            result.push(url);
+        }
+    }
+    Ok(result)
+}
+
+fn codex_input(text: &str, images: Vec<String>) -> Vec<Value> {
+    let mut input = vec![json!({"type":"text", "text":text, "text_elements":[]})];
+    input.extend(images.into_iter().map(|path| json!({"type":"localImage", "path":path})));
+    input
+}
+
 pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request: Value) -> Response {
     if request["action"] == "chatImage" {
         let path = request["path"].as_str().ok_or("缺少图片路径")?;
         return super::attachments::chat_image(cwd, uploads, path).map(Value::String);
     }
+    let images = room_images(uploads, &request)?;
     let cwd = cwd.to_str().ok_or("项目路径无效")?;
     let action = request["action"].as_str().ok_or("缺少对话操作")?;
     if matches!(action, "roomMemory" | "saveRoomMemory") {
@@ -583,7 +625,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
     }
     match request.get("provider").and_then(Value::as_str) {
         Some(provider) if LOCAL_PROVIDERS.contains(&provider) => {
-            return claude_chat::request(provider, project_id, cwd, action, &request)
+            return claude_chat::request(provider, project_id, cwd, action, &request, images)
         }
         Some("codex") | None => (),
         _ => return Err("未知的 CLI".into()),
@@ -694,7 +736,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
                 json!({
                     "threadId": id,
                     "effort":effort,
-                    "input": [{"type":"text", "text":text, "text_elements":[]}],
+                    "input": codex_input(text, images),
                     "model": model(&request)?
                 }),
             )
@@ -718,6 +760,28 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_images_require_uploaded_files_and_use_native_parts() {
+        use super::super::attachments::save_attachment;
+        let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let uploads = root.join("uploads");
+        let bytes = [137,80,78,71,13,10,26,10];
+        let file = save_attachment(&uploads, "shot.png", &bytes).unwrap();
+        let mut req = json!({"action":"send", "discussion":true, "provider":"codex", "images":[file]});
+        let input = codex_input("question", room_images(&uploads, &req).unwrap());
+        assert_eq!(input[0]["text"], "question");
+        assert_eq!(input[1], json!({"type":"localImage", "path":file}));
+        req["provider"] = json!("claude");
+        assert!(room_images(&uploads, &req).unwrap()[0].starts_with("data:image/png;base64,"));
+        req["images"] = json!(vec![&file; 11]);
+        assert!(room_images(&uploads, &req).is_err());
+        req["images"] = json!([save_attachment(&root, "outside.png", &bytes).unwrap()]);
+        assert!(room_images(&uploads, &req).is_err());
+        req["images"] = json!([save_attachment(&uploads, "fake.png", b"text").unwrap()]);
+        assert!(room_images(&uploads, &req).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn rollout_uses_last_valid_count_and_ignores_partial_lines() {

@@ -206,6 +206,81 @@ fn claude_permissions(approval: &str) -> &'static [&'static str] {
     }
 }
 
+// Gemini's headless CLI resolves @files within its workspace. Only expose a
+// private staging directory for this turn, never the shared uploads root.
+struct GeminiImages {
+    dir: std::path::PathBuf,
+    names: Vec<String>,
+}
+
+impl Drop for GeminiImages {
+    fn drop(&mut self) {
+        for name in &self.names {
+            let _ = std::fs::remove_file(self.dir.join(name));
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+    }
+}
+
+fn image_parts(url: &str) -> Result<(&str, &str), String> {
+    url.strip_prefix("data:")
+        .and_then(|s| s.split_once(";base64,"))
+        .filter(|(mime, data)| matches!(*mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") && !data.is_empty())
+        .ok_or_else(|| "无效的图片数据".to_owned())
+}
+
+impl GeminiImages {
+    fn stage(images: &[String]) -> Result<Self, String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let dir = std::env::temp_dir().join(format!("room-images-{}", Uuid::new_v4()));
+        if !dir.is_absolute() || dir.to_string_lossy().contains([',', '%', '!', '"', '\n', '\r']) {
+            return Err("Gemini CLI 不支持当前临时目录路径".into());
+        }
+        let builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let mut builder = builder;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir).map_err(|e| format!("无法创建图片临时目录：{e}"))?;
+        let mut files = Self { dir, names: Vec::new() };
+        for url in images {
+            let (mime, data) = image_parts(url)?;
+            let bytes = STANDARD.decode(data).map_err(|_| "无法解码图片")?;
+            let name = format!("{}.{}", Uuid::new_v4(), &mime[6..]);
+            let mut file = std::fs::File::create_new(files.dir.join(&name))
+                .map_err(|e| format!("无法创建图片：{e}"))?;
+            files.names.push(name);
+            file.write_all(&bytes).map_err(|e| format!("无法写入图片：{e}"))?;
+        }
+        Ok(files)
+    }
+
+    fn prompt(&self, text: &str) -> String {
+        let mut prompt = String::new();
+        for name in &self.names {
+            prompt.push_str(&format!("@{name}\n"));
+        }
+        // Gemini also expands mentions from quoted history and model replies.
+        prompt.push_str(&text.replace('@', "\\@"));
+        prompt
+    }
+}
+
+fn claude_prompt(text: &str, images: &[String]) -> Result<String, String> {
+    use serde_json::json;
+    let mut content = Vec::new();
+    for url in images {
+        let (mime, data) = image_parts(url)?;
+        content.push(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}}));
+    }
+    content.push(json!({"type":"text","text":text}));
+    let message = json!({"type":"user","message":{"role":"user","content":content}});
+    Ok(format!("{message}\n"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(
     provider: &str,
@@ -213,6 +288,7 @@ pub(super) fn run(
     id: &str,
     resume: bool,
     text: &str,
+    images: &[String],
     model: &str,
     effort: &str,
     approval: &str,
@@ -229,6 +305,20 @@ pub(super) fn run(
         return Err("已中断".into());
     }
     let mut cmd = command(provider)?;
+    let staged;
+    let prompt = match provider {
+        _ if images.is_empty() => text.to_owned(),
+        "claude" => {
+            cmd.args(["--input-format", "stream-json"]);
+            claude_prompt(text, images)?
+        }
+        "gemini" => {
+            staged = GeminiImages::stage(images)?;
+            cmd.arg("--include-directories").arg(&staged.dir);
+            staged.prompt(text)
+        }
+        _ => return Err(format!("{provider} 不支持图片输入")),
+    };
     configure_history_process(&mut cmd);
     cmd.current_dir(cwd);
     let mut reply = Reply::default();
@@ -298,7 +388,6 @@ pub(super) fn run(
     let mut input = child.0.stdin.take().unwrap();
     let mut output = BufReader::new(child.0.stdout.take().unwrap());
     // Either pipe can block. The controlling thread must still be able to drop the process tree.
-    let prompt = text.to_owned();
     thread::spawn(move || {
         let _ = input.write_all(prompt.as_bytes());
     });
@@ -364,6 +453,35 @@ pub(super) fn run(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn claude_images_share_one_json_line_with_user_text() {
+        let images = ["data:image/png;base64,YQ==".into(), "data:image/jpeg;base64,Yg==".into()];
+        let text = "看看这两张图片\n\"换行\"";
+        let input = claude_prompt(text, &images).unwrap();
+        assert_eq!(input.lines().count(), 1);
+        assert!(input.ends_with('\n'));
+        let msg: Value = serde_json::from_str(&input).unwrap();
+        assert_eq!(msg["type"], "user");
+        let content = &msg["message"]["content"];
+        assert_eq!(content[0]["source"], json!({"type":"base64","media_type":"image/png","data":"YQ=="}));
+        assert_eq!(content[1]["source"]["media_type"], "image/jpeg");
+        assert_eq!(content[2]["text"], text);
+        assert!(claude_prompt(text, &["file:///image.jpg".into()]).is_err());
+    }
+
+    #[test]
+    fn gemini_images_are_private_and_removed_after_the_turn() {
+        let images = ["data:image/png;base64,YQ==".into(), "data:image/webp;base64,Yg==".into()];
+        let files = GeminiImages::stage(&images).unwrap();
+        let dir = files.dir.clone();
+        let prompt = files.prompt("@extra.png @secret");
+        assert_eq!(prompt, format!("@{}\n@{}\n\\@extra.png \\@secret", files.names[0], files.names[1]));
+        assert_eq!(std::fs::read(dir.join(&files.names[0])).unwrap(), b"a");
+        assert_eq!(std::fs::read(dir.join(&files.names[1])).unwrap(), b"b");
+        drop(files);
+        assert!(!dir.exists());
+    }
 
     #[test]
     fn claude_permission_flags_keep_room_sessions_ephemeral() {

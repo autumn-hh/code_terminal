@@ -20,10 +20,11 @@ type Props = {
   onHost: (id: string) => void;
   disabled: boolean;
   onDetected: (providers: string[]) => void;
+  onTextOnly: (models: string[]) => void;
   onChange: (members: Member[]) => void;
 };
 
-type Catalog = { model: string; hidden?: boolean }[];
+type Catalog = { model: string; hidden?: boolean; inputModalities?: string[]; isDefault?: boolean }[];
 function cached(key: string) {
   try { return JSON.parse(localStorage.getItem(key) || "null"); }
   catch { return null; }
@@ -32,7 +33,7 @@ function brand(provider: string) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + provider} />;
 }
 
-export function RoomMembers({ projectId, direct, members, statusFor, hostId, onHost, disabled, onChange, onDetected, addRef, claudeFull, onClaudeFull }: Props) {
+export function RoomMembers({ projectId, direct, members, statusFor, hostId, onHost, disabled, onChange, onDetected, onTextOnly, addRef, claudeFull, onClaudeFull }: Props) {
   const [expanded, setExpanded] = useState<string>();
   const roleKey = "code-terminal.room-roles.v1." + projectId;
   const [custom, setCustom] = useState<Role[] | null>(() => {
@@ -56,6 +57,10 @@ export function RoomMembers({ projectId, direct, members, statusFor, hostId, onH
     return Array.isArray(rows) ? rows.filter(m => typeof m === "string") : [];
   });
   const [error, setError] = useState("");
+  useEffect(() => {
+    onTextOnly(codex.filter(m => m.inputModalities?.length && !m.inputModalities.includes("image"))
+      .flatMap(m => m.isDefault ? [m.model, ""] : [m.model]));
+  }, [codex, onTextOnly]);
   useEffect(() => {
     let active = true;
     const load = <T,>(provider: string, action: string, apply: (result: T) => void) => {

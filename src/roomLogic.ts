@@ -4,7 +4,7 @@ export type Member = { id: string; name: string; provider: string; model: string
 export type Quote = { name: string; text: string };
 export type Post = { memberId?: string; name: string; text: string; provider?: string; role?: string; summary?: boolean; stage?: string;
   to?: string[]; quote?: Quote; shared?: boolean; audience?: string[]; model?: string;
-  interrupted?: string; streaming?: boolean };
+  interrupted?: string; streaming?: boolean; images?: string[] };
 export type ProjectMemory = { id: string; title: string; content: string };
 export type Job = { id: string; round: number; summary?: boolean; phase?: "independent" | "review" | "decision" };
 export const modes = {
@@ -102,7 +102,7 @@ export function changeRecipients({ pinned, once }: Recipients, action: Recipient
 }
 
 // Explicit addressing is metadata, never part of the model's instructions.
-export function directMessage(room: Room, draft: string, selected: string[], quote?: Quote, pinned: string[] = []) {
+export function directMessage(room: Room, draft: string, selected: string[], quote?: Quote, pinned: string[] = [], images: string[] = []) {
   const targets = new Set(selected);
   let text = draft;
   let all = false;
@@ -120,6 +120,7 @@ export function directMessage(room: Room, draft: string, selected: string[], quo
     }
     text = text.slice(match[0].length);
   }
+  if (!text.trim() && images.length) text = "请分析图片内容。";
   if (!text.trim() || text.trim() === "@") throw new Error("请输入消息内容。");
   if (all) targets.clear();
   else if (!targets.size) pinned.forEach(id => targets.add(id));
@@ -128,11 +129,26 @@ export function directMessage(room: Room, draft: string, selected: string[], quo
   const audience = room.members.filter(m => jobs.some(j => j.id === m.id)).map(memberKey);
   const to = targets.size ? room.members.filter(m => targets.has(m.id)).map(m => m.name) : undefined;
   const post: Post = { name: "我", text, to, audience, quote, shared: !!room.shared };
+  if (images.length) post.images = images;
   return { post, jobs: jobs.length === 1 ? [{ id: jobs[0].id, round: 1 }] : jobs };
 }
 
 export function memberKey(member: Member) {
   return JSON.stringify([member.id, member.provider, member.model]);
+}
+
+export function imagesFor(room: Room, member: Member, seen = 0) {
+  for (let i = room.posts.length - 1; i >= seen; i--) {
+    const post = room.posts[i];
+    if (post.provider) continue;
+    if (room.mode === "direct" ? post.shared !== !!room.shared : post.shared !== undefined) return;
+    return post.audience?.includes(memberKey(member)) ? post.images : undefined;
+  }
+}
+
+export function acceptsImages(member: Member, textOnly: string[]) {
+  return member.provider === "claude" || member.provider === "gemini" ||
+    (member.provider === "codex" && !textOnly.includes(member.model));
 }
 
 export function schedule(room: Room, text: string, recipient: string): Job[] {

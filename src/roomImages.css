@@ -1,0 +1,29 @@
+.room-image-drafts {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 120px;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 3px;
+  scrollbar-width: thin;
+}
+.room-image-drafts > div { position: relative; flex: 0 0 76px; }
+.room-image-drafts .chat-image {
+  display: grid;
+  align-items: center;
+  width: 72px;
+  height: 60px;
+  overflow: hidden;
+  font-size: 12px;
+  border-radius: var(--ui-radius);
+  background: var(--terminal-bg);
+}
+.room-image-drafts .chat-image-zoom img { display: block; width: 72px; height: 60px; object-fit: contain; }
+.room-main .room-image-drafts > div > button {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-height: 24px;
+  padding: 4px;
+  border-radius: 50%;
+}

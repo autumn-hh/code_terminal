@@ -8,6 +8,7 @@
         "minWidth": 360,
         "minHeight": 420,
         "resizable": true,
+        "dragDropEnabled": false,
         "decorations": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,

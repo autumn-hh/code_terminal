@@ -1,9 +1,10 @@
 import { Ellipsis, Reply } from "lucide-react";
-import { CopyButton, MessageBody } from "./ChatMessages";
+import { ChatImage, CopyButton, MessageBody } from "./ChatMessages";
 import type { Post, Room } from "./roomLogic";
 import "./roomPost.css";
 
 export type RoomPostActions = {
+  projectId: string;
   control: (post: Post, index: number) => { label: string; run: () => void } | undefined;
   onTarget: (id: string) => void;
   onQuote: (post: Post) => void;
@@ -17,6 +18,9 @@ export function RoomPost({ post, index, room, actions }: { post: Post; index: nu
       <strong>{post.quote.name}</strong> {post.quote.text}
     </blockquote>}
     {post.text}
+    {!!post.images?.length && <div className="room-post-images">
+      {post.images.map((path, i) => <ChatImage key={i} path={path} projectId={actions.projectId} zoomable alt={"图片 " + (i + 1)} />)}
+    </div>}
   </article>;
 
   const member = room.members.find(m => m.id === post.memberId && m.provider === post.provider);

@@ -81,6 +81,7 @@ pub(super) fn request(
     cwd: &str,
     action: &str,
     r: &Value,
+    images: Vec<String>,
 ) -> Response {
     let discussion = r["discussion"] == true;
     if action == "open" && discussion
@@ -159,6 +160,9 @@ pub(super) fn request(
             Ok(json!({}))
         }
         "send" => {
+            if !images.is_empty() && (!chat.discussion || !matches!(provider, "claude" | "gemini")) {
+                return Err(format!("{provider} 当前会话不支持图片，请改用支持识图的成员。"));
+            }
             if chat.stream.active_turn.is_some() {
                 return Err("请等待当前回复完成".into());
             }
@@ -206,6 +210,7 @@ pub(super) fn request(
                     &native,
                     resume,
                     &text,
+                    &images,
                     &model,
                     &effort,
                     &approval,

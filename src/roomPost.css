@@ -1,3 +1,6 @@
+.room-post-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.room-post-images .chat-image { min-width: 0; max-width: 100%; }
+.room-post-images img { display: block; max-width: min(180px, 100%); max-height: 140px; object-fit: contain; }
 .room-reply-status { display: block; overflow-wrap: anywhere; color: var(--terminal-muted); }
 .room-post-to, .room-post-quote { display: block; color: var(--terminal-muted); font-size: 13px; }
 .room-post-quote {

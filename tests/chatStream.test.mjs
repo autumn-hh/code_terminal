@@ -284,6 +284,57 @@ test("wall clock budget expires across a pause and disabled limits preserve old 
   assert.equal(new DiscussionBudget(room).reserve(jobs, 101, 1e15), "run");
 });
 import { DirectReplies, directSource, RoomSessions } from "../.test-dist/roomTransport.js";
+import { acceptsImages, imagesFor, memberKey } from "../.test-dist/roomLogic.js";
+
+test("room images use the selected audience and stay out of other prompts and later turns", () => {
+  const room = createRoom([]);
+  room.shared = true;
+  const [a, b] = room.members;
+  const images = ["/uploads/a.png", "/uploads/b.jpg"];
+  const { post, jobs } = directMessage(room, "@" + b.name, [], undefined, [a.id], images);
+  assert.deepEqual(jobs.map(j => j.id), [b.id]);
+  assert.equal(post.text, "请分析图片内容。");
+  room.posts.push(JSON.parse(JSON.stringify(post)));
+  assert.deepEqual(imagesFor(room, b), images);
+  assert.equal(imagesFor(room, a), undefined);
+  assert.equal(imagesFor(room, b, 1), undefined);
+  assert.equal(imagesFor({ ...room, mode: "smart" }, b), undefined);
+  room.posts.push(directMessage(room, "follow up", []).post);
+  assert.equal(imagesFor(room, b), undefined);
+  assert.doesNotMatch(promptFor(room, a, jobs[0]), /uploads/);
+  assert.equal(acceptsImages({ ...a, provider: "dsh" }, []), false);
+  assert.equal(acceptsImages(a, [a.model]), false);
+  assert.equal(acceptsImages(b, []), true);
+});
+
+test("all image recipients get the original files, including a later targeted regeneration", async () => {
+  const { room, pool, requests } = discussionFixture("codex", undefined, false, "direct");
+  const images = ["/uploads/a.png", "/uploads/b.jpg"];
+  const { post } = directMessage(room, "compare", [], undefined, [], images);
+  room.posts = [post, ...room.members.map(({ id, name, model, provider }) =>
+    ({ memberId: id, name, model, provider, text: "", shared: false }))];
+  const replies = new DirectReplies(pool, () => {}, (i, result) => { room.posts[i] = result; });
+  await Promise.all([replies.run(room, 1), replies.run(room, 2)]);
+  room.posts.push(directMessage(room, "later", []).post);
+  await replies.run(room, 2, true);
+  assert.equal(requests("send").length, 3);
+  for (const send of requests("send")) {
+    assert.deepEqual(send.images, images);
+    assert.equal(send.text, "compare");
+  }
+  pool.clear();
+});
+
+test("discussion images respect member identity and are not replayed on a reused session", () => {
+  const room = createRoom([]);
+  room.mode = "round";
+  const [a,b] = room.members;
+  room.posts.push({ name: "我", text: "review", images: ["shot.png"], audience: [memberKey(a)] });
+  assert.deepEqual(imagesFor(room, a), ["shot.png"]);
+  assert.equal(imagesFor(room, b), undefined);
+  assert.equal(imagesFor(room, { ...a, model: "replacement" }), undefined);
+  assert.equal(imagesFor(room, a, 1), undefined);
+});
 
 function directFixture() {
   const room = createRoom([]);
