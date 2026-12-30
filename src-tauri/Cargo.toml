@@ -21,7 +21,7 @@ path = "src/bin/code-terminal-server.rs"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:webbrowser"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog", "dep:webbrowser", "dep:windows-sys"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
@@ -44,6 +44,7 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(windows)'.dependencies]
 tauri = { version = "2", features = ["tray-icon"], optional = true }
 windows-version = "0.1.7"
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -406,6 +406,7 @@ dependencies = [
  "tower-http 0.5.2",
  "uuid",
  "webbrowser",
+ "windows-sys 0.61.2",
  "windows-version",
 ]
 

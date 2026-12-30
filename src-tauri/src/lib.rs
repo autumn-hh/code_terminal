@@ -704,15 +704,26 @@ fn append_tui_debug_log(lines: Vec<String>) -> Result<(), String> {
 }
 
 pub fn run() {
+    let startup_project = initial_project_id_from_args(std::env::args().skip(1));
+    #[cfg(windows)]
+    let activation = if startup_project.is_none() {
+        match tray::claim_main_window().expect("无法初始化主窗口单实例事件") {
+            Some(event) => Some(event),
+            None => return,
+        }
+    } else {
+        None
+    };
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            let initial_project_id = startup_project;
             let state = load_state_from_disk(&app.handle())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-            let initial_project_id = initial_project_id_from_args();
             // Project windows run as separate processes and keep their normal close behavior.
             #[cfg(windows)]
-            if initial_project_id.is_none() {
+            if let Some(event) = activation {
+                tray::listen_for_activation(app.handle().clone(), event)?;
                 if let Some(window) = app.get_webview_window("main") {
                     if let Err(error) = tray::install(window) {
                         eprintln!("无法启用系统托盘，保留正常关闭行为：{error}");
@@ -1076,8 +1087,16 @@ fn pasted_image_extension(mime_type: &str) -> Option<&'static str> {
     }
 }
 
-fn initial_project_id_from_args() -> Option<String> {
-    let mut args = std::env::args().skip(1);
+#[test]
+fn only_explicit_project_windows_bypass_main_instance() {
+    let parse = |args: &[&str]| initial_project_id_from_args(args.iter().map(|s| s.to_string()));
+    assert_eq!(parse(&[]), None);
+    assert_eq!(parse(&["--project-id", " "]), None);
+    assert_eq!(parse(&["--project-id", "abc"]).as_deref(), Some("abc"));
+    assert_eq!(parse(&["--project-id=abc"]).as_deref(), Some("abc"));
+}
+
+fn initial_project_id_from_args(mut args: impl Iterator<Item = String>) -> Option<String> {
     while let Some(arg) = args.next() {
         if arg == "--project-id" {
             return args.next().filter(|value| !value.trim().is_empty());
