@@ -11,6 +11,8 @@ import { ChatPicker } from "./ChatPicker";
 import { useClaudeModels } from "./useClaudeModels";
 import "./codexChat.css";
 
+type Skill = { name: string; path: string; description: string; scope: string };
+
 function providerIcon(id: Provider) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + id} />;
 }
@@ -228,6 +230,9 @@ export function CodexChat({
   const [sandbox, setSandbox] = useState(defaultMode);
   const [effective, setEffective] = useState("");
   const [mcpOpen, setMcpOpen] = useState(false);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [loadingSkills, setLoadingSkills] = useState(false);
+  const [chosenSkills, setChosenSkills] = useState<Skill[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [offline, setOffline] = useState("");
@@ -275,7 +280,8 @@ export function CodexChat({
   }, [stream.retry]);
   const prompt = stream.pending[0];
   const threadId = stream.threadId || ((target?.provider ?? "codex") === provider ? target?.threadId : undefined) || "";
-  const hasDraft = !!draft || !!paths.length || !!uploadStatus;
+  const hasDraft = !!draft || !!paths.length || !!uploadStatus || !!chosenSkills.length;
+  const canSendDraft = !!draft.trim() || !!paths.length || !!chosenSkills.length;
   const live = useRef(false);
   live.current = !!active || busy || !!prompt;
   // Publish only phase changes, never message text or individual token deltas.
@@ -540,6 +546,8 @@ export function CodexChat({
     setOffline("");
     setError("");
     setMcpOpen(false);
+    setChosenSkills([]);
+    setSkills([]);
     setSandbox(next === "codex" ? defaultMode() : "workspace-write");
     setBelow(false);
     setRetry((n) => n + 1);
@@ -563,8 +571,9 @@ export function CodexChat({
       preference(base + ".permission", mode);
     });
   }
-  function send(answer?: string, answered?: () => void) {
-    if (missing || (active && !codex) || offline || prompt || (!answer && (uploading.current || (!draft.trim() && !paths.length)))) return;
+  function loadSkills() {
+    if (loadingSkills || locked.current) return;
+    setLoadingSkills(true);
     void run(async () => {
       let sessionId = session;
       if (!sessionId) {
@@ -572,12 +581,26 @@ export function CodexChat({
         adopt(data);
         sessionId = data.sessionId;
       }
-      const text = answer ?? [draft, ...paths].filter(Boolean).join("\n");
+      setSkills(await call<Skill[]>({ action: "skills", sessionId }));
+    }).finally(() => setLoadingSkills(false));
+  }
+  function send(answer?: string, answered?: () => void) {
+    if (missing || (active && !codex) || offline || prompt || (!answer && (uploading.current || !canSendDraft))) return;
+    void run(async () => {
+      let sessionId = session;
+      if (!sessionId) {
+        const data = await call<Snapshot>({ action: "open", sandbox, model: model || undefined });
+        adopt(data);
+        sessionId = data.sessionId;
+      }
+      const skills = !answer && chosenSkills.length ? chosenSkills.map(({ name, path }) => ({ name, path })) : undefined;
+      const text = answer ?? [skills?.map(s => "$" + s.name).join(" "), draft, ...paths].filter(Boolean).join("\n");
       if (active) {
-        await call({ action: "steer", sessionId, text, turnId: active });
+        await call({ action: "steer", sessionId, text, skills, turnId: active });
       } else {
         const result = await call<{ turn: Turn }>({
           action: "send",
+          skills,
           sessionId,
           text,
           model: model || undefined,
@@ -589,6 +612,7 @@ export function CodexChat({
       if (answer) answered?.();
       else {
         setDraft("");
+        setChosenSkills([]);
         setPaths([]);
       }
       bottom();
@@ -706,7 +730,7 @@ export function CodexChat({
             }
           />
         )}
-        {codex && mcpOpen && session && !prompt && <McpPanel key={session} sessionId={session} call={call} active={!!active || busy} close={() => setMcpOpen(false)} />}
+        {codex && session && <McpPanel key={session} open={mcpOpen && !prompt} sessionId={session} call={call} active={!!active || busy} close={() => setMcpOpen(false)} />}
         <div id={editorId} className="chat-editor" hidden={!composerExpanded}
           aria-busy={!!uploadStatus} data-dragging={draggingFiles}
           onDragOver={event => {
@@ -727,6 +751,13 @@ export function CodexChat({
             void attach(Array.from(event.dataTransfer.files));
           }}>
           {uploadStatus && <div className="chat-progress" role="status">{uploadStatus}</div>}
+          {!!chosenSkills.length && <div className="chat-files">
+            {chosenSkills.map(skill => <div key={skill.path} className="chat-file" title={skill.path}>
+              <span>${skill.name}</span>
+              <button type="button" disabled={busy} aria-label={"移除技能 " + skill.name}
+                onClick={() => setChosenSkills(old => old.filter(s => s.path !== skill.path))}><X size={14} /></button>
+            </div>)}
+          </div>}
           {!!paths.length && (
             <div className="chat-files">
               {paths.map((path, i) => (
@@ -842,6 +873,17 @@ export function CodexChat({
               }}
             />
             <div className="chat-actions">
+              {codex && <ChatPicker kind="skill" label="选择技能" caption="Skills" icon={null} value=""
+                searchable loading={loadingSkills} disabled={!!offline || missing || (busy && !loadingSkills)}
+                onOpen={loadSkills}
+                choices={skills.map(skill => ({ value: skill.path, label: skill.name,
+                  detail: [skill.scope, skill.description].filter(Boolean).join(" · "),
+                  disabled: chosenSkills.some(s => s.path === skill.path) }))}
+                onChange={path => {
+                  const skill = skills.find(s => s.path === path);
+                  if (skill) setChosenSkills(old => [...old, skill]);
+                  requestAnimationFrame(() => input.current?.focus());
+                }} />}
               {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline} onClick={() => {
                 void run(async () => {
                   if (!session) adopt(await call<Snapshot>({ action: "open", sandbox, model: model || undefined }));
@@ -893,7 +935,7 @@ export function CodexChat({
               {active && codex && (
                 <button
                   type="button"
-                  disabled={missing || !!offline || busy || !!uploadStatus || !!prompt || (!draft.trim() && !paths.length)}
+                  disabled={missing || !!offline || busy || !!uploadStatus || !!prompt || !canSendDraft}
                   title="强制插入当前任务（Enter）"
                   aria-label="强制插入消息"
                   onClick={() => send()}
@@ -914,7 +956,7 @@ export function CodexChat({
               ) : (
                 <button
                   className="chat-primary"
-                  disabled={missing || !!offline || busy || !!uploadStatus || !!prompt || (!draft.trim() && !paths.length)}
+                  disabled={missing || !!offline || busy || !!uploadStatus || !!prompt || !canSendDraft}
                   onClick={() => send()}
                   aria-label="发送"
                 >
@@ -951,12 +993,12 @@ export function CodexChat({
                 : " · 使用主机登录与配置 · 需要交互授权时请使用终端")
             ) : usage ? (
               <>
-                用量 {usage.total.totalTokens.toLocaleString()} tok · 上下文{" "}
+                用量 {usage.total.totalTokens.toLocaleString()} tok · 上下文{codex && "（上报值）"}{" "}
                 {usage.last.totalTokens.toLocaleString()}
                 {usage.modelContextWindow ? " / " + usage.modelContextWindow.toLocaleString() : ""}
                 {percent !== undefined && <span className="context-ring" role="meter" aria-label="上下文已用"
                   aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={percent + "%"}
-                  title={"上下文已用 " + percent + "%，剩余 " + Number((100 - percent).toFixed(1)) + "%"}>
+                  title={"最近上报的上下文占用 " + percent + "%" + (codex ? "。Codex 还可能计入未上报内容和历史推理，提前触发压缩。" : "，剩余 " + Number((100 - percent).toFixed(1)) + "%")}>
                   <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
                     <circle cx="10" cy="10" r="8" opacity=".22"/>
                     <circle cx="10" cy="10" r="8" pathLength="100" strokeDasharray={percent + " 100"} transform="rotate(-90 10 10)"/>

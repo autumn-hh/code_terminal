@@ -91,7 +91,7 @@
 }
 .chat-bottom button[aria-pressed=true], .chat-tools .chat-picker[aria-expanded=true] { background: var(--ui-selected); color: var(--terminal-fg); }
 .chat-bottom button:disabled { opacity: .45; cursor: default; }
-.chat-tools { gap: 4px 2px; margin-top: 8px; }
+.chat-tools { flex-wrap: wrap; gap: 4px 2px; margin-top: 8px; }
 .chat-tools button { flex: none; transition: background .14s, color .14s; }
 .chat-tools button:focus-visible, .chat-picker-list button:focus-visible {
   outline: 2px solid var(--terminal-accent);
@@ -106,11 +106,22 @@
 .chat-tools .chat-provider { color: var(--terminal-fg); font-weight: 550; }
 .chat-divider { flex: none; width: 1px; height: 15px; margin-inline: 3px; background: var(--terminal-border); }
 .chat-tools .chat-model { flex: 0 1 auto; max-width: min(240px, 38%); color: var(--terminal-fg); }
-.chat-actions { display: flex; align-items: center; gap: inherit; margin-left: auto; flex: none; }
-.chat-mcp { max-height: 32vh; overflow: auto; padding: 8px 12px; border-radius: var(--ui-panel-radius); background: var(--ui-subtle); font-size: 13px; overflow-wrap: anywhere; }
-.chat-mcp header, .chat-mcp > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chat-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; max-width: 100%; gap: inherit; margin-left: auto; flex: none; }
+.chat-mcp {
+  display: flex; flex-direction: column; min-height: 0; max-height: 32vh; overflow: hidden;
+  padding: 8px 12px; border-radius: var(--ui-panel-radius); background: var(--ui-subtle);
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.chat-mcp header, .chat-mcp-list > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chat-mcp header { flex: none; }
+.chat-mcp header span { font-size: 12px; font-weight: 400; }
+.chat-mcp-list {
+  min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--terminal-fg) 34%, transparent) transparent;
+  scrollbar-gutter: stable; padding-inline-end: 6px;
+}
 .chat-mcp strong { margin-right: auto; min-width: 0; }
-.chat-mcp > div { padding: 8px 0; border-top: 1px solid var(--ui-line); }
+.chat-mcp-list > div { padding: 8px 0; border-top: 1px solid var(--ui-line); }
 .chat-mcp span { color: var(--terminal-muted); }
 .chat-mcp small { flex-basis: 100%; font-size: 12px; }
 .chat-approval textarea { width: 100%; min-height: 70px; color: inherit; background: var(--terminal-panel); }

@@ -649,6 +649,30 @@ fn room_images(uploads: &Path, request: &Value) -> Result<Vec<String>, String> {
     Ok(result)
 }
 
+fn enabled_skills(response: &Value, cwd: &str) -> Result<Vec<Value>, String> {
+    let entry = response["data"].as_array().and_then(|rows| rows.iter().find(|row| {
+        row["cwd"].as_str().is_some_and(|path| same_workspace(cwd, path))
+    })).ok_or("未返回当前项目的技能列表")?;
+    let skills = entry["skills"].as_array().ok_or("技能列表格式异常")?;
+    Ok(skills.iter().filter(|s| s["enabled"] == true && s["name"].is_string() && s["path"].is_string())
+        .map(|s| json!({"name":s["name"],"path":s["path"],"scope":s["scope"],
+            "description":s["shortDescription"].as_str().unwrap_or_else(|| s["description"].as_str().unwrap_or_default())}))
+        .collect())
+}
+
+fn list_skills(chat: &Session, cwd: &str) -> Result<Vec<Value>, String> {
+    enabled_skills(&chat.call("skills/list", json!({"cwds":[cwd]}))?, cwd)
+}
+
+fn add_skills(input: &mut Vec<Value>, selected: &[Value], available: &[Value]) -> Result<(), String> {
+    for item in selected {
+        let skill = available.iter().find(|s| s["path"] == item["path"] && s["name"] == item["name"])
+            .ok_or("技能已停用或不可用，请重新选择")?;
+        input.push(json!({"type":"skill", "name":skill["name"], "path":skill["path"]}));
+    }
+    Ok(())
+}
+
 fn codex_input(text: &str, images: Vec<String>) -> Vec<Value> {
     let mut input = vec![json!({"type":"text", "text":text, "text_elements":[]})];
     input.extend(images.into_iter().map(|path| json!({"type":"localImage", "path":path})));
@@ -754,6 +778,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
             if chat.stream.lock().unwrap().active_turn.is_some() { return Err("请等待回复完成".into()); }
             chat.call("config/mcpServer/reload", Value::Null)
         }
+        "skills" => list_skills(&chat, cwd).map(Value::Array),
         "models" => chat.call("model/list", json!({"limit":100})),
         "send" | "steer" => {
             let _guard = chat.sending.try_lock().map_err(|_| "消息发送中")?;
@@ -766,13 +791,17 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
                 .filter(|s| !s.trim().is_empty() && s.len() <= 512 * 1024)
                 .ok_or("消息为空或超过 512 KiB")?;
             let active = chat.stream.lock().unwrap().active_turn.clone();
+            let mut input = codex_input(text, images);
+            if let Some(selected) = request["skills"].as_array().filter(|s| !s.is_empty()) {
+                add_skills(&mut input, selected, &list_skills(&chat, cwd)?)?;
+            }
             if action == "steer" {
                 let turn = request["turnId"].as_str()
                     .filter(|turn| Some(*turn) == active.as_deref())
                     .ok_or("当前任务已结束或切换，请确认后重新发送")?;
                 return chat.call("turn/steer", json!({
                     "threadId":id, "expectedTurnId":turn,
-                    "input":[{"type":"text", "text":text, "text_elements":[]}]
+                    "input":input
                 }));
             }
             if active.is_some() {
@@ -793,7 +822,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
                 json!({
                     "threadId": id,
                     "effort":effort,
-                    "input": codex_input(text, images),
+                    "input": input,
                     "model": model(&request)?
                 }),
             )
@@ -853,6 +882,19 @@ mod tests {
             assert_eq!(deleted, allowed);
             assert_eq!(result.is_ok(), allowed);
         }
+    }
+
+    #[test]
+    fn skill_selection_requires_enabled_workspace_entry() {
+        let skill = json!({"name":"test", "path":"test/SKILL.md", "enabled":true});
+        let rows = enabled_skills(&json!({"data":[{"cwd":".","skills":[skill,
+            {"name":"off","path":"off/SKILL.md","enabled":false}]}]}), ".").unwrap();
+        assert_eq!(rows.len(), 1);
+        let mut parts = codex_input("question", vec![]);
+        add_skills(&mut parts, &[skill], &rows).unwrap();
+        assert_eq!(parts[1], json!({"type":"skill","path":"test/SKILL.md","name":"test"}));
+        assert!(add_skills(&mut parts, &[json!({"name":"test","path":"other"})], &rows).is_err());
+        assert!(enabled_skills(&json!({"data":[{"cwd":"..","skills":[]}]}), ".").is_err());
     }
 
     #[test]

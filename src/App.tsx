@@ -1589,7 +1589,7 @@ export function App() {
               </button>
               <button
                 className="window-control close"
-                title="关闭"
+                title={!windowProjectId && /Windows/i.test(navigator.userAgent) ? "隐藏到系统托盘" : "关闭"}
                 type="button"
                 onClick={() => void closeWindow().catch(() => undefined)}
               >

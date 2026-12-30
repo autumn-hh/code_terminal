@@ -4,6 +4,8 @@ mod atomic_state;
 mod codex_chat;
 mod codex_sessions;
 mod attachments;
+#[cfg(windows)]
+mod tray;
 
 use portable_pty::{native_pty_system, Child as PtyChild, CommandBuilder, PtySize};
 use serde::{Deserialize, Serialize};
@@ -708,6 +710,15 @@ pub fn run() {
             let state = load_state_from_disk(&app.handle())
                 .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
             let initial_project_id = initial_project_id_from_args();
+            // Project windows run as separate processes and keep their normal close behavior.
+            #[cfg(windows)]
+            if initial_project_id.is_none() {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Err(error) = tray::install(window) {
+                        eprintln!("无法启用系统托盘，保留正常关闭行为：{error}");
+                    }
+                }
+            }
             if let Some(title) = initial_window_title(&state, initial_project_id.as_deref()) {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.set_title(&title);

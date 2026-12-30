@@ -48,7 +48,8 @@ export function ChatPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const project = kind === "project";
-  const searchLabel = project ? "搜索项目名或路径" : "搜索模型";
+  const skill = kind === "skill";
+  const searchLabel = project ? "搜索项目名或路径" : skill ? "搜索技能名称或描述" : "搜索模型";
   const titleId = useId();
   const search = useRef<HTMLInputElement>(null);
   const { refs, floatingStyles, context } = useFloating({
@@ -80,7 +81,7 @@ export function ChatPicker({
   ]);
   const keyword = query.trim().toLowerCase();
   const results = choices.filter(item => item.label.toLowerCase().includes(keyword) ||
-    ((project || kind === "model") && item.detail?.toLowerCase().includes(keyword)));
+    ((project || skill || kind === "model") && item.detail?.toLowerCase().includes(keyword)));
   function choose(option: Choice) {
     if (option.disabled || loading) return;
     onChange(option.value);
@@ -150,7 +151,7 @@ export function ChatPicker({
               )}
               <div className="chat-picker-list">
                 {loading || !results.length ? (
-                  <div role="status">{project ? "没有匹配的项目" : loading ? "正在加载模型…" : "没有匹配的模型"}</div>
+                  <div role="status">{project ? "没有匹配的项目" : loading ? (skill ? "正在加载技能…" : "正在加载模型…") : skill ? "没有匹配的技能" : "没有匹配的模型"}</div>
                 ) : (
                   results.map((item) => (
                     <button
