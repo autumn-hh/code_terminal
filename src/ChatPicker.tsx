@@ -28,6 +28,8 @@ type Props = {
   loading?: boolean;
   hint?: string;
   onOpen?: () => void;
+  onRefresh?: () => void;
+  refreshing?: boolean;
   onChange: (value: string) => void;
 };
 
@@ -43,6 +45,8 @@ export function ChatPicker({
   loading,
   hint,
   onOpen,
+  onRefresh,
+  refreshing,
   onChange,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -80,7 +84,7 @@ export function ChatPicker({
     useRole(context),
   ]);
   const keyword = query.trim().toLowerCase();
-  const results = choices.filter(item => item.label.toLowerCase().includes(keyword) ||
+  const results = !open || !keyword ? choices : choices.filter(item => item.label.toLowerCase().includes(keyword) ||
     ((project || skill || kind === "model") && item.detail?.toLowerCase().includes(keyword)));
   function choose(option: Choice) {
     if (option.disabled || loading) return;
@@ -114,7 +118,7 @@ export function ChatPicker({
                 onKeyDown(event) {
                   if (event.nativeEvent.isComposing) return;
                   const rows = Array.from(
-                    event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"),
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(".chat-picker-list button:enabled"),
                   );
                   if (!rows.length) return;
                   if (event.key === "Enter" && event.target === search.current) {
@@ -136,6 +140,9 @@ export function ChatPicker({
             >
               <div className="chat-picker-heading" id={titleId}>
                 {label}
+                {onRefresh && <button type="button" disabled={refreshing} onClick={onRefresh}>
+                  {refreshing ? "刷新中…" : "刷新技能"}
+                </button>}
               </div>
               {searchable && (
                 <label className="chat-picker-search">

@@ -86,11 +86,13 @@
 .chat-code :is(.hljs-keyword, .hljs-selector-tag, .hljs-name) { color: var(--chat-red); }
 .chat-code :is(.hljs-title, .hljs-attr, .hljs-built_in, .hljs-number, .hljs-literal) { color: var(--terminal-accent); }
 .chat-code :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--chat-green); }
-.chat-file :is(.added, .removed) { display: inline-block; min-width: 100%; }
-.chat-file .added { background: #1baa6b21; }
-.chat-file .removed { background: #e9465621; }
-.chat-file + .chat-file { margin-top: 16px; }
-.chat-file strong { display: block; margin-bottom: 6px; }
+.chat-file-diff { min-width: 0; }
+.chat-file-diff + .chat-file-diff { margin-top: 16px; }
+.chat-file-diff > strong { display: block; overflow-wrap: anywhere; margin-bottom: 6px; }
+.chat-file-diff pre { white-space: pre; overflow-x: auto; }
+.chat-file-diff pre span { display: block; min-width: 100%; width: max-content; }
+.chat-file-diff .added { background: #1baa6b21; }
+.chat-file-diff .removed { background: #e9465621; }
 
 .chat-activity > summary {
   list-style: none;

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronUp, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
 import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
-import { historyChannel } from "./codexSessionCache";
+import { historyChannel, codexSessionProjectKey, ProjectCatalog } from "./codexSessionCache";
 import { ChatImage, ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { contextPercent, mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
@@ -13,6 +13,7 @@ import { useClaudeModels } from "./useClaudeModels";
 import "./codexChat.css";
 
 type Skill = { name: string; path: string; description: string; scope: string };
+const skillCatalog = new ProjectCatalog<Skill[]>();
 
 function providerIcon(id: Provider) {
   return <i aria-hidden="true" className={"chat-brand chat-brand-" + id} />;
@@ -164,6 +165,7 @@ export function CodexChat({
   onTerminal: (threadId: string) => void;
 }) {
   const catalog = "code-terminal.chat." + project.id;
+  const projectKey = codexSessionProjectKey(project);
   const base = "code-terminal.chat." + paneKey(project.id, pane);
   const [provider, setProvider] = useState<Provider>(() => {
     const saved = preference(base + ".provider");
@@ -233,8 +235,14 @@ export function CodexChat({
   const [sandbox, setSandbox] = useState(defaultMode);
   const [effective, setEffective] = useState("");
   const [mcpOpen, setMcpOpen] = useState(false);
-  const [skills, setSkills] = useState<Skill[]>([]);
+  const [skills, setSkills] = useState<Skill[]>(() => skillCatalog.get(projectKey) ?? []);
+  const skillRequest = useRef(0);
   const [loadingSkills, setLoadingSkills] = useState(false);
+  useLayoutEffect(() => {
+    skillRequest.current++;
+    setSkills(skillCatalog.get(projectKey) ?? []);
+    setLoadingSkills(false);
+  }, [projectKey, provider]);
   const [chosenSkills, setChosenSkills] = useState<Skill[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -616,18 +624,36 @@ export function CodexChat({
       preference(base + ".permission", mode);
     });
   }
-  function loadSkills() {
-    if (loadingSkills || locked.current) return;
+  function loadSkills(forceReload = false) {
+    if (loadingSkills) return;
+    const cached = skillCatalog.get(projectKey);
+    if (cached) setSkills(cached);
+    if (cached && !forceReload) return;
+    const request = ++skillRequest.current;
     setLoadingSkills(true);
-    void run(async () => {
-      let sessionId = session;
-      if (!sessionId) {
-        const data = await call<Snapshot>({ action: "open", sandbox, model: model || undefined });
-        adopt(data);
-        sessionId = data.sessionId;
-      }
-      setSkills(await call<Skill[]>({ action: "skills", sessionId }));
-    }).finally(() => setLoadingSkills(false));
+    setError("");
+    void skillCatalog.load(projectKey, () => call<Skill[]>({
+      action: "skills", sessionId: session || undefined, forceReload,
+    }), forceReload).then(rows => {
+      if (request === skillRequest.current) setSkills(rows);
+    }).catch(e => {
+      if (request === skillRequest.current) setError(String(e));
+    }).finally(() => {
+      if (request === skillRequest.current) setLoadingSkills(false);
+    });
+  }
+  async function connectMcp() {
+    if (locked.current) throw new Error("请等待当前操作完成");
+    locked.current = true;
+    setBusy(true);
+    try {
+      const data = await call<Snapshot>({ action: "open", sandbox, model: model || undefined });
+      adopt(data);
+      return data.sessionId;
+    } finally {
+      locked.current = false;
+      setBusy(false);
+    }
   }
   function send(answer?: string, answered?: () => void) {
     if (missing || (active && !codex) || offline || prompt || (!answer && (uploading.current || !canSendDraft))) return;
@@ -775,7 +801,8 @@ export function CodexChat({
             }
           />
         )}
-        {codex && session && <McpPanel key={session} open={mcpOpen && !prompt} sessionId={session} call={call} active={!!active || busy} close={() => setMcpOpen(false)} />}
+        {codex && <McpPanel key={projectKey} projectKey={projectKey} open={mcpOpen && !prompt} sessionId={session}
+          call={call} connect={connectMcp} active={!!active || busy} close={() => setMcpOpen(false)} />}
         <div id={editorId} className="chat-editor" hidden={!composerExpanded}
           aria-busy={!!uploadStatus} data-dragging={draggingFiles}
           onDragOver={event => {
@@ -919,8 +946,8 @@ export function CodexChat({
             />
             <div className="chat-actions">
               {codex && <ChatPicker kind="skill" label="选择技能" caption="Skills" icon={null} value=""
-                searchable loading={loadingSkills} disabled={!!offline || missing || (busy && !loadingSkills)}
-                onOpen={loadSkills}
+                searchable loading={loadingSkills && !skills.length} disabled={!!offline || missing || busy}
+                onOpen={() => loadSkills()} onRefresh={() => loadSkills(true)} refreshing={loadingSkills}
                 choices={skills.map(skill => ({ value: skill.path, label: skill.name,
                   detail: [skill.scope, skill.description].filter(Boolean).join(" · "),
                   disabled: chosenSkills.some(s => s.path === skill.path) }))}
@@ -929,12 +956,8 @@ export function CodexChat({
                   if (skill) setChosenSkills(old => [...old, skill]);
                   requestAnimationFrame(() => input.current?.focus());
                 }} />}
-              {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline} onClick={() => {
-                void run(async () => {
-                  if (!session) adopt(await call<Snapshot>({ action: "open", sandbox, model: model || undefined }));
-                  setMcpOpen(!mcpOpen);
-                });
-              }}>MCP</button>}
+              {codex && <button type="button" aria-pressed={mcpOpen} disabled={busy || !!offline}
+                onClick={() => setMcpOpen(value => !value)}>MCP</button>}
               {codex && (
                 <ChatPicker
                   kind="permission"

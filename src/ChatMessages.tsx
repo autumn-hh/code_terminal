@@ -177,7 +177,7 @@ function FileDiff({ change }: { change: Change }) {
   const kind = change.kind?.type;
   const label = kind === "add" ? "新增" : kind === "delete" ? "删除" : "修改";
   return (
-    <section className="chat-file">
+    <section className="chat-file-diff">
       <strong>
         {label} · {change.path}
         {change.kind?.move_path && " → " + change.kind.move_path}

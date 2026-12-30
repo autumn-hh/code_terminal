@@ -662,8 +662,9 @@ fn enabled_skills(response: &Value, cwd: &str) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-fn list_skills(chat: &Session, cwd: &str) -> Result<Vec<Value>, String> {
-    enabled_skills(&chat.call("skills/list", json!({"cwds":[cwd]}))?, cwd)
+fn list_skills(chat: &Session, cwd: &str, force_reload: bool) -> Result<Vec<Value>, String> {
+    let params = json!({"cwds":[cwd], "forceReload":force_reload});
+    enabled_skills(&chat.call("skills/list", params)?, cwd)
 }
 
 fn add_skills(input: &mut Vec<Value>, selected: &[Value], available: &[Value]) -> Result<(), String> {
@@ -679,6 +680,14 @@ fn codex_input(text: &str, images: Vec<String>) -> Vec<Value> {
     let mut input = vec![json!({"type":"text", "text":text, "text_elements":[]})];
     input.extend(images.into_iter().map(|path| json!({"type":"localImage", "path":path})));
     input
+}
+
+fn mcp_catalog(config: &Value) -> Value {
+    let rows = config["config"]["mcp_servers"].as_object().into_iter().flatten()
+        .map(|(name, server)| json!({
+            "name":name, "state":if server["enabled"] == false { "disabled" } else { "configured" }
+        })).collect();
+    Value::Array(rows)
 }
 
 pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request: Value) -> Response {
@@ -714,6 +723,17 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
         static PREFETCH: Mutex<()> = Mutex::new(());
         let _guard = PREFETCH.try_lock().map_err(|_| "模型列表正在加载")?;
         return connected_session(project_id, cwd)?.call("model/list", json!({"limit":100}));
+    }
+    if action == "mcpCatalog" {
+        let config = connected_session(project_id, cwd)?.call("config/read", json!({"cwd":cwd}))?;
+        return Ok(mcp_catalog(&config));
+    }
+    if action == "skills" && request["sessionId"].is_null() {
+        // Read workspace skills without starting a thread or creating a history entry.
+        static PREFETCH: Mutex<()> = Mutex::new(());
+        let _guard = PREFETCH.try_lock().map_err(|_| "技能列表正在加载")?;
+        let chat = connected_session(project_id, cwd)?;
+        return list_skills(&chat, cwd, request["forceReload"] == true).map(Value::Array);
     }
     if action == "open" {
         return open(project_id, cwd, &request);
@@ -753,7 +773,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
             let mut rows = Vec::new();
             let mut cursor = Value::Null;
             loop {
-                let page = chat.call("mcpServerStatus/list", json!({"threadId":id,"limit":100,"cursor":cursor}))?;
+                let page = chat.call("mcpServerStatus/list", json!({"threadId":id,"limit":100,"cursor":cursor,"detail":"toolsAndAuthOnly"}))?;
                 for server in page["data"].as_array().ok_or("MCP 状态格式异常")? {
                     rows.push(json!({"name":server["name"],"state":server["runtimeStatus"],
                         "error":server["toolsError"],"count":server["tools"].as_object().map(|t| t.len())}));
@@ -780,7 +800,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
             if chat.stream.lock().unwrap().active_turn.is_some() { return Err("请等待回复完成".into()); }
             chat.call("config/mcpServer/reload", Value::Null)
         }
-        "skills" => list_skills(&chat, cwd).map(Value::Array),
+        "skills" => list_skills(&chat, cwd, request["forceReload"] == true).map(Value::Array),
         "models" => chat.call("model/list", json!({"limit":100})),
         "send" | "steer" => {
             let _guard = chat.sending.try_lock().map_err(|_| "消息发送中")?;
@@ -795,7 +815,7 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
             let active = chat.stream.lock().unwrap().active_turn.clone();
             let mut input = codex_input(text, images);
             if let Some(selected) = request["skills"].as_array().filter(|s| !s.is_empty()) {
-                add_skills(&mut input, selected, &list_skills(&chat, cwd)?)?;
+                add_skills(&mut input, selected, &list_skills(&chat, cwd, false)?)?;
             }
             if action == "steer" {
                 let turn = request["turnId"].as_str()
@@ -1054,6 +1074,26 @@ mod tests {
         let catalog = chat_request("catalog-test", &cwd, &cwd, json!({"action":"modelCatalog"})).unwrap();
         assert!(!catalog["data"].as_array().unwrap().is_empty());
         assert!(!sessions().lock().unwrap().live.values().any(|s| s.project == "catalog-test"));
+    }
+
+    #[test]
+    fn mcp_catalog_only_exposes_names_and_configuration_state() {
+        let rows = mcp_catalog(&json!({"config":{"mcp_servers":{
+            "a":{"env":{"hidden":"private"}}, "b":{"enabled":false,"args":["private"]}
+        }}}));
+        assert_eq!(rows, json!([{"name":"a","state":"configured"},{"name":"b","state":"disabled"}]));
+    }
+
+    #[test]
+    #[ignore = "requires a locally installed Codex CLI"]
+    fn real_skills_catalog_without_thread() {
+        let cwd = std::env::current_dir().unwrap();
+        assert!(chat_request("skills-test", &cwd, &cwd, json!({"action":"mcpCatalog"})).unwrap().is_array());
+        let catalog = chat_request("skills-test", &cwd, &cwd, json!({
+            "action":"skills", "forceReload":true
+        })).unwrap();
+        assert!(catalog.is_array());
+        assert!(!sessions().lock().unwrap().live.values().any(|s| s.project == "skills-test"));
     }
 
     #[test]

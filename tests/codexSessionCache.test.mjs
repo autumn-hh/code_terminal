@@ -1,8 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, historyChannel } from "../.test-dist/codexSessionCache.js";
+import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, historyChannel, ProjectCatalog } from "../.test-dist/codexSessionCache.js";
 
 const project = { id: "project-a", path: "/workspace/alpha" };
+
+test("project catalogs share in-flight reads and reuse empty results across sessions", async () => {
+  const catalog = new ProjectCatalog();
+  const key = codexSessionProjectKey(project);
+  let calls = 0;
+  const read = async () => { calls++; return []; };
+  const first = catalog.load(key, read);
+  assert.equal(catalog.load(key, read), first);
+  await first;
+  assert.deepEqual(catalog.get(key), []);
+  await catalog.load(codexSessionProjectKey({ ...project, path: project.path + "/" }), read);
+  assert.equal(calls, 1);
+  assert.equal(catalog.get(codexSessionProjectKey({ ...project, path: "/other" })), undefined);
+  assert.equal(catalog.get(codexSessionProjectKey({ ...project, id: "other" })), undefined);
+});
+
+test("catalog refresh keeps previous rows through errors and ignores late results", async () => {
+  const catalog = new ProjectCatalog();
+  await catalog.load("a", async () => [1]);
+  const failed = catalog.load("a", async () => { throw Error("offline"); }, true);
+  assert.deepEqual(catalog.get("a"), [1]);
+  await assert.rejects(failed, /offline/);
+  assert.deepEqual(catalog.get("a"), [1]);
+  let finish;
+  const slow = catalog.load("a", () => new Promise(resolve => { finish = resolve; }), true);
+  await catalog.load("a", async () => [3], true);
+  finish([2]);
+  await slow;
+  assert.deepEqual(catalog.get("a"), [3]);
+});
 
 test("only the matching idle writer can trigger a single confirmed deletion retry", async () => {
   const peer = new BroadcastChannel(historyChannel(project, "idle"));

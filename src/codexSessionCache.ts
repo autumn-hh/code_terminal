@@ -4,6 +4,29 @@ type ProjectIdentity = { id: string; path: string };
 type CacheStorage = Pick<Storage, "getItem" | "setItem">;
 const storagePrefix = "opencode-workbench.codex-sessions.v1:";
 
+// Keep project catalogs in this window only. Empty results are valid cache hits.
+export class ProjectCatalog<T> {
+  private values = new Map<string, T>();
+  private pending = new Map<string, Promise<T>>();
+
+  get(key: string) { return this.values.get(key); }
+
+  load(key: string, fetch: () => Promise<T>, refresh = false): Promise<T> {
+    const cached = this.get(key);
+    if (!refresh && cached !== undefined) return Promise.resolve(cached);
+    const pending = this.pending.get(key);
+    if (pending && !refresh) return pending;
+    const request = Promise.resolve().then(fetch).then(value => {
+      if (this.pending.get(key) === request) this.values.set(key, value);
+      return value;
+    }).finally(() => {
+      if (this.pending.get(key) === request) this.pending.delete(key);
+    });
+    this.pending.set(key, request);
+    return request;
+  }
+}
+
 // Only coordinate idle disconnects. The confirming window alone performs deletion.
 export function historyChannel(project: ProjectIdentity, id: string) {
   return "code-terminal.release.v1:" + codexSessionProjectKey(project) + ":" + id;

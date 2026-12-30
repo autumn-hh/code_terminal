@@ -147,7 +147,10 @@
   box-shadow: var(--ui-shadow);
   font-size: 13px;
 }
-.chat-picker-heading { padding: 7px 10px; font-size: 12px; font-weight: 550; color: var(--terminal-muted); }
+.chat-picker-heading { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; font-size: 12px; font-weight: 550; color: var(--terminal-muted); }
+.chat-picker-heading button { color: inherit; background: transparent; border: 0; padding: 4px 8px; border-radius: var(--ui-radius); cursor: pointer; }
+.chat-picker-heading button:enabled:hover { background: var(--ui-hover); }
+.chat-picker-heading button:focus-visible { outline: 2px solid var(--terminal-accent); }
 .chat-picker-search {
   display: flex; gap: 7px; align-items: center; margin: 0 4px 6px; padding: 8px;
   color: var(--terminal-muted); background: var(--ui-subtle); border-radius: var(--ui-radius);
