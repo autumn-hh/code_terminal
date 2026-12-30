@@ -158,8 +158,23 @@
 .chat-picker-search:focus-within { box-shadow: inset 0 0 0 1px var(--terminal-accent); }
 .chat-picker-search input { width: 100%; min-width: 0; color: var(--terminal-fg); padding: 0; outline: none; background: transparent; border: 0; }
 .chat-picker-panel, .chat-picker-list {
+  --picker-thumb: color-mix(in srgb, var(--terminal-fg) 34%, transparent);
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--terminal-fg) 34%, transparent) transparent;
+  scrollbar-color: var(--picker-thumb) transparent;
+}
+@supports selector(::-webkit-scrollbar) {
+  @media (forced-colors: none) {
+    /* Non-auto standard properties override WebView2 scrollbar pseudo-elements. */
+    :is(.chat-picker-panel, .chat-picker-list) { scrollbar-width: auto; scrollbar-color: auto; }
+    :is(.chat-picker-panel, .chat-picker-list)::-webkit-scrollbar { width: 6px; height: 6px; }
+    :is(.chat-picker-panel, .chat-picker-list)::-webkit-scrollbar-track { background: transparent; }
+    :is(.chat-picker-panel, .chat-picker-list)::-webkit-scrollbar-button { display: none; }
+    :is(.chat-picker-panel, .chat-picker-list)::-webkit-scrollbar-thumb {
+      background: var(--picker-thumb);
+      border-radius: 6px;
+    }
+    :is(.chat-picker-panel, .chat-picker-list)::-webkit-scrollbar-thumb:hover { background: var(--terminal-muted); }
+  }
 }
 .chat-picker-list { min-height: 38px; overflow-y: auto; overscroll-behavior: contain; }
 .chat-picker-list button {
