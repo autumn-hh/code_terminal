@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronUp, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
 import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
-import { historyChannel, codexSessionProjectKey, ProjectCatalog } from "./codexSessionCache";
+import { historyChannel, codexSessionProjectKey, openChatRequest, ProjectCatalog } from "./codexSessionCache";
 import { ChatImage, ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { contextPercent, mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
@@ -615,7 +615,9 @@ export function CodexChat({
         connection.current = "";
         setSession("");
         try {
-          adopt(await call<Snapshot>({ action: "open", threadId, sandbox: mode }));
+          const reopened = await call<Snapshot>(openChatRequest(mode, model, threadId));
+          // A pending model selection may differ from the thread's last recorded model.
+          adopt({ ...reopened, model: model || reopened.model });
         } catch (e) {
           setOffline(String(e));
           throw e;
@@ -647,7 +649,7 @@ export function CodexChat({
     locked.current = true;
     setBusy(true);
     try {
-      const data = await call<Snapshot>({ action: "open", sandbox, model: model || undefined });
+      const data = await call<Snapshot>(openChatRequest(sandbox, model));
       adopt(data);
       return data.sessionId;
     } finally {
@@ -660,7 +662,7 @@ export function CodexChat({
     void run(async () => {
       let sessionId = session;
       if (!sessionId) {
-        const data = await call<Snapshot>({ action: "open", sandbox, model: model || undefined });
+        const data = await call<Snapshot>(openChatRequest(sandbox, model));
         adopt(data);
         sessionId = data.sessionId;
       }

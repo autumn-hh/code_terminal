@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, historyChannel, ProjectCatalog } from "../.test-dist/codexSessionCache.js";
+import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, historyChannel, openChatRequest, ProjectCatalog } from "../.test-dist/codexSessionCache.js";
 
 const project = { id: "project-a", path: "/workspace/alpha" };
+
+test("permission changes resume the same thread with the model selected before sending", () => {
+  for (const sandbox of ["inherit", "read-only", "workspace-write", "danger-full-access"]) {
+    assert.deepEqual(openChatRequest(sandbox, "chosen-model", "thread-a"), {
+      action: "open", sandbox, model: "chosen-model", threadId: "thread-a",
+    });
+  }
+  assert.equal(openChatRequest("read-only", "", "thread-a").model, undefined);
+  assert.equal(openChatRequest("workspace-write", "chosen-model").threadId, undefined);
+});
 
 test("project catalogs share in-flight reads and reuse empty results across sessions", async () => {
   const catalog = new ProjectCatalog();

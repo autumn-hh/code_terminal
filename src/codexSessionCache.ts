@@ -4,6 +4,10 @@ type ProjectIdentity = { id: string; path: string };
 type CacheStorage = Pick<Storage, "getItem" | "setItem">;
 const storagePrefix = "opencode-workbench.codex-sessions.v1:";
 
+export function openChatRequest(sandbox: string, model: string, threadId?: string) {
+  return { action: "open", sandbox, model: model || undefined, threadId };
+}
+
 // Keep project catalogs in this window only. Empty results are valid cache hits.
 export class ProjectCatalog<T> {
   private values = new Map<string, T>();
