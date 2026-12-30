@@ -34,7 +34,7 @@ import type { ChatTarget } from "./CodexChat";
 import { ChatPicker } from "./ChatPicker";
 import { AppAbout } from "./AppAbout";
 import { ChatTasks, type TimedChat } from "./ChatTasks";
-import { CodexSessionCache, codexSessionProjectKey } from "./codexSessionCache";
+import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease } from "./codexSessionCache";
 import { CopySessionLink, readSessionLink, SessionLinkPreview } from "./SessionLink";
 import {
   canUseNativeOpenDialog,
@@ -932,6 +932,21 @@ export function App() {
     }
   }
 
+  useEffect(() => {
+    if (!isTauriRuntime() || typeof BroadcastChannel === "undefined") return;
+    const updates = new BroadcastChannel("code-terminal.deleted.v1");
+    updates.onmessage = ({ data }) => {
+      const project = state.projects.find(p => codexSessionProjectKey(p) === data?.key);
+      if (!project || typeof data?.id !== "string") return;
+      const key = codexSessionProjectKey(project);
+      codexSessionCache.remove(project, { id: data.id, title: "", cwd: project.path, updatedAt: 0 });
+      setCodexSessionsByProject(prev => ({ ...prev, [key]: codexSessionCache.visible(project,
+        prev[key] ?? codexSessionCache.get(project) ?? []) }));
+      setSelectedCodexSessionId(prev => prev === data.id ? null : prev);
+    };
+    return () => updates.close();
+  }, [state.projects, codexSessionCache]);
+
   async function deleteSession() {
     if (!deletion || deleting) return;
     const { project, session } = deletion;
@@ -944,9 +959,11 @@ export function App() {
     setDeleting(true);
     setDeleteError("");
     try {
-      await invoke("codex_chat", { projectId: project.id, request: {
+      const remove = () => invoke<void>("codex_chat", { projectId: project.id, request: {
         action: "deleteHistory", provider, threadId: session.id, confirmed: true,
       } });
+      if (provider === "codex" && isTauriRuntime()) await deleteWithPeerRelease(project, session.id, remove);
+      else await remove();
       const key = codexSessionProjectKey(project);
       codexSessionCache.remove(project, session);
       setCodexSessionsByProject(prev => ({ ...prev, [key]: codexSessionCache.visible(project,
@@ -963,6 +980,11 @@ export function App() {
         setChatStates(prev => ({ ...prev, [binding]: { provider, busy: false, pending: false } }));
       }
       if (provider === "codex") {
+        if (isTauriRuntime() && typeof BroadcastChannel !== "undefined") {
+          const updates = new BroadcastChannel("code-terminal.deleted.v1");
+          updates.postMessage({ key, id: session.id });
+          updates.close();
+        }
         setSelectedCodexSessionId(prev => prev === session.id ? null : prev);
         setSessionResumeRequest(prev => prev?.sessionId === session.id ? null : prev);
         try { localStorage.removeItem("code-terminal.chat." + project.id + ".codex.usage." + session.id); } catch { /* Optional cache */ }
@@ -1980,6 +2002,7 @@ export function App() {
           <small>{deletion.session.id}</small>
         </>}
         <p>将同时删除模型客户端的原始会话记录，无法撤销。项目文件和已上传的附件会保留。</p>
+        {deletion && (deletion.session.provider ?? "codex") === "codex" && <p>其他工作台窗口中打开的这条空闲会话会自动关闭。运行中、待确认或有草稿的会话将保留。</p>}
         {deleteError && <p role="alert">{deleteError}</p>}
         <footer>
           <button type="button" disabled={deleting} onClick={() => historyDialog.current?.close()}>取消</button>
@@ -2446,6 +2469,10 @@ export function App() {
                         }
                       }}
                       onFinish={() => void loadCodexSessions(project)}
+                      onRelease={() => {
+                        setChatTargets(prev => ({ ...prev, [key]: { projectId: project.id, provider: "codex", serial: (prev[key]?.serial ?? 0) + 1 } }));
+                        setChatStates(prev => ({ ...prev, [key]: { provider: "codex", busy: false, pending: false } }));
+                      }}
                       onTerminal={(id) => void resumeCodexSession(project.id, id, chat?.title || "Codex", true)}
                     />
                   </section>

@@ -451,11 +451,20 @@ fn delete_thread(cwd: &str, id: &str, mut rpc: impl FnMut(&str, Value) -> Respon
     validate_thread(&read["thread"], cwd, Some(id))?;
     rpc("thread/delete", json!({"threadId":id})).map_err(|error| {
         if error.contains("already has an active writer") {
-            "此会话仍被占用，请退出其他窗口或终端中打开的这条 Codex 会话后重试".to_owned()
+            "此会话仍被占用。请在其他工作台窗口（包括托盘和旧版本）中切换到新会话，或退出正在使用它的 Codex 终端后重试。".to_owned()
         } else {
             error
         }
     })
+}
+
+fn lock_idle(chat: &Session) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    let guard = chat.sending.try_lock().map_err(|_| "会话正在发送消息")?;
+    let stream = chat.stream.lock().unwrap();
+    if stream.active_turn.is_some() || !stream.approvals.is_empty() {
+        return Err("会话正在运行或等待确认，请先结束当前任务".into());
+    }
+    Ok(guard)
 }
 
 fn delete_history(project: &str, cwd: &str, request: &Value) -> Response {
@@ -477,14 +486,7 @@ fn delete_history(project: &str, cwd: &str, request: &Value) -> Response {
         registry.live.values().find(|s| s.thread_id.get() == Some(&id)).cloned()
     };
     let result = (|| {
-        let _sending = if let Some(chat) = &live {
-            let guard = chat.sending.try_lock().map_err(|_| "会话正在发送消息")?;
-            let stream = chat.stream.lock().unwrap();
-            if stream.active_turn.is_some() || !stream.approvals.is_empty() {
-                return Err("会话正在运行或等待确认，请先结束当前任务".into());
-            }
-            Some(guard)
-        } else { None };
+        let _sending = live.as_deref().map(lock_idle).transpose()?;
         // An idle thread still holds its writer. Delete through its owning app-server.
         let chat = match &live {
             Some(owner) if !owner.stream.lock().unwrap().disconnected => Arc::clone(owner),
@@ -835,6 +837,19 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
             chat.call("turn/interrupt", json!({"threadId":id,"turnId":turn}))
         }
         "respond" => chat.respond(&request),
+        "releaseIdle" => {
+            // A peer can ask this window to release its writer, never to delete data.
+            if request["threadId"].as_str() != Some(id.as_str()) {
+                return Err("会话已切换".into());
+            }
+            let _guard = lock_idle(&chat)?;
+            let mut registry = sessions().lock().unwrap();
+            if registry.opening.contains(id) || !registry.live.get(key).is_some_and(|s| Arc::ptr_eq(s, &chat)) {
+                return Err("会话正在切换或删除".into());
+            }
+            registry.live.remove(key);
+            Ok(json!({}))
+        }
         "close" => {
             sessions().lock().unwrap().live.remove(key);
             Ok(json!({}))
@@ -1100,7 +1115,18 @@ mod tests {
                 .len(),
             1
         );
-        assert!(call("smoke", "close").is_ok());
+        let release = |thread: &str| chat_request("smoke", Path::new(cwd), Path::new(cwd),
+            json!({"sessionId":sid,"action":"releaseIdle","threadId":thread}));
+        assert!(release(&id).is_err());
+        chat.stream.lock().unwrap().active_turn = None;
+        assert!(release("wrong").is_err());
+        chat.stream.lock().unwrap().approvals.insert(json!(1), json!({}));
+        assert!(release(&id).is_err());
+        chat.stream.lock().unwrap().approvals.clear();
+        let sending = chat.sending.lock().unwrap();
+        assert!(release(&id).is_err());
+        drop(sending);
+        assert!(release(&id).is_ok());
         assert!(call("smoke", "poll").is_err());
     }
 }

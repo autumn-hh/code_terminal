@@ -4,6 +4,33 @@ type ProjectIdentity = { id: string; path: string };
 type CacheStorage = Pick<Storage, "getItem" | "setItem">;
 const storagePrefix = "opencode-workbench.codex-sessions.v1:";
 
+// Only coordinate idle disconnects. The confirming window alone performs deletion.
+export function historyChannel(project: ProjectIdentity, id: string) {
+  return "code-terminal.release.v1:" + codexSessionProjectKey(project) + ":" + id;
+}
+
+export async function deleteWithPeerRelease(project: ProjectIdentity, id: string, remove: () => Promise<void>, timeout = 3500) {
+  try { await remove(); return; }
+  catch (error) {
+    if (!String(error).includes("此会话仍被占用") || typeof BroadcastChannel === "undefined") throw error;
+    const channel = new BroadcastChannel(historyChannel(project, id));
+    try {
+      const response = await new Promise<string>(resolve => {
+        const timer = setTimeout(() => resolve("timeout"), timeout);
+        channel.onmessage = ({ data }) => {
+          if (data !== "released" && data !== "protected") return;
+          clearTimeout(timer);
+          resolve(data);
+        };
+        channel.postMessage({ releaseBefore: Date.now() + timeout });
+      });
+      if (response === "protected") throw new Error("其他窗口正在处理该会话或有未保存草稿，请先在原窗口处理。");
+      if (response !== "released") throw error;
+    } finally { channel.close(); }
+    await remove();
+  }
+}
+
 export function codexSessionProjectKey(project: ProjectIdentity) {
   const windows = /^[a-z]:[\\/]/i.test(project.path) || project.path.startsWith("\\\\");
   let path = windows ? project.path.replace(/\\/g, "/").toLowerCase() : project.path;

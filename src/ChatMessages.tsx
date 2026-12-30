@@ -209,16 +209,39 @@ function Activity({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const readingOffset = useRef<number>();
+  const reasoning = item.type === "reasoning";
   return (
-    <details className="chat-activity" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>
+    <details className={reasoning ? "chat-activity chat-reasoning" : "chat-activity"}
+      onToggle={(event) => {
+        const details = event.currentTarget;
+        setOpen(details.open);
+        if (details.open || readingOffset.current === undefined) return;
+        const log = details.closest<HTMLElement>(".chat-log");
+        if (log) log.scrollTop += details.getBoundingClientRect().top - log.getBoundingClientRect().top - readingOffset.current;
+        readingOffset.current = undefined;
+      }}>
+      <summary onClick={event => {
+        if (!reasoning || open) return;
+        const log = event.currentTarget.closest<HTMLElement>(".chat-log");
+        if (log) readingOffset.current = event.currentTarget.getBoundingClientRect().top - log.getBoundingClientRect().top;
+      }}>
         {icon}
         <span title={title}>{title}</span>
         {item.status && <small data-status={item.status}>{statusText[item.status] || item.status}</small>}
         {item.durationMs != null && <small>{(item.durationMs / 1000).toFixed(1)} s</small>}
+        {reasoning && open && <small>收起</small>}
         <ChevronRight size={14} />
       </summary>
-      {open && <div className="chat-activity-body">{children}</div>}
+      {open && <div className="chat-activity-body">{children}
+        {reasoning && <button type="button" className="chat-copy" onClick={event => {
+          const details = event.currentTarget.closest("details");
+          if (details) {
+            details.open = false;
+            details.querySelector("summary")?.focus({ preventScroll: true });
+          }
+        }}>收起思考摘要</button>}
+      </div>}
     </details>
   );
 }

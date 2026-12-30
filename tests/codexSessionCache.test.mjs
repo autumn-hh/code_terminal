@@ -1,8 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CodexSessionCache, codexSessionProjectKey } from "../.test-dist/codexSessionCache.js";
+import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, historyChannel } from "../.test-dist/codexSessionCache.js";
 
 const project = { id: "project-a", path: "/workspace/alpha" };
+
+test("only the matching idle writer can trigger a single confirmed deletion retry", async () => {
+  const peer = new BroadcastChannel(historyChannel(project, "idle"));
+  const conflict = new Error("此会话仍被占用");
+  let calls = 0;
+  try {
+    peer.onmessage = () => peer.postMessage("released");
+    await deleteWithPeerRelease(project, "idle", async () => { if (++calls === 1) throw conflict; });
+    assert.equal(calls, 2);
+    const blocked = async () => { calls++; throw conflict; };
+    await assert.rejects(deleteWithPeerRelease(project, "idle", blocked), conflict);
+    assert.equal(calls, 4);
+    peer.onmessage = () => peer.postMessage("protected");
+    await assert.rejects(deleteWithPeerRelease(project, "idle", blocked), /草稿/);
+    await assert.rejects(deleteWithPeerRelease(project, "other", blocked, 30), conflict);
+    await assert.rejects(deleteWithPeerRelease({ ...project, path: "/other" }, "idle", blocked, 30), conflict);
+    assert.equal(calls, 7);
+    await assert.rejects(deleteWithPeerRelease(project, "idle", async () => { throw Error("权限不足"); }), /权限不足/);
+  } finally { peer.close(); }
+});
 const session = (id, title = id, updatedAt = 100) => ({ id, title, cwd: project.path, updatedAt });
 const storageKey = (value = project) => "opencode-workbench.codex-sessions.v1:" + codexSessionProjectKey(value);
 

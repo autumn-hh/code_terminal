@@ -104,6 +104,12 @@
 .chat-activity > summary > :is(svg, small) { flex: none; }
 .chat-activity > summary:focus-visible { outline: 2px solid var(--terminal-accent); }
 .chat-activity[open] > summary > svg:last-child { transform: rotate(90deg); }
+.chat-log:has(.chat-reasoning[open]) { overflow-anchor: none; }
+.chat-reasoning[open] > summary {
+  position: sticky; top: 0; z-index: 1; background: var(--terminal-bg);
+  box-shadow: 0 1px var(--terminal-border);
+}
+.chat-reasoning[open] > summary:hover { background: color-mix(in srgb, var(--terminal-fg) 8%, var(--terminal-bg)); }
 .chat-activity-body { margin: 6px 0 10px 12px; padding-left: 12px; border-left: 1px solid var(--terminal-border); }
 .chat-activity-body > pre { white-space: pre-wrap; background: var(--ui-subtle); padding: 12px; border-radius: var(--ui-radius); margin-bottom: 4px; }
 .chat-event { color: var(--terminal-muted); font-size: 13px; margin: 0; }

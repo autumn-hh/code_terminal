@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronUp, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
 import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
+import { historyChannel } from "./codexSessionCache";
 import { ChatImage, ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
 import { contextPercent, mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
@@ -150,6 +151,7 @@ export function CodexChat({
   visible,
   onStatus,
   onFinish,
+  onRelease,
   onTerminal,
 }: {
   pane: Pane;
@@ -158,6 +160,7 @@ export function CodexChat({
   visible: boolean;
   onStatus: (status: ChatStatus) => void;
   onFinish: () => void;
+  onRelease: () => void;
   onTerminal: (threadId: string) => void;
 }) {
   const catalog = "code-terminal.chat." + project.id;
@@ -245,8 +248,8 @@ export function CodexChat({
   const cursor = useRef(0);
   const connection = useRef("");
   const locked = useRef(false);
-  const current = useRef({ onFinish, onStatus });
-  current.current = { onFinish, onStatus };
+  const current = useRef({ onFinish, onStatus, onRelease });
+  current.current = { onFinish, onStatus, onRelease };
   const call = <T,>(request: object) =>
     invoke<T>("codex_chat", { projectId: project.id, request: { provider, ...request } });
   function detectProviders() {
@@ -284,6 +287,33 @@ export function CodexChat({
   const canSendDraft = !!draft.trim() || !!paths.length || !!chosenSkills.length;
   const live = useRef(false);
   live.current = !!active || busy || !!prompt;
+  const keepOpen = useRef(false);
+  keepOpen.current = live.current || hasDraft;
+  useEffect(() => {
+    if (!codex || !session || !threadId || !isTauriRuntime() || typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel(historyChannel(project, threadId));
+    let gone = false;
+    channel.onmessage = async ({ data }) => {
+      if (!Number.isSafeInteger(data?.releaseBefore) || data.releaseBefore < Date.now()) return;
+      if (keepOpen.current || locked.current || uploading.current || connection.current !== session) {
+        channel.postMessage("protected");
+        return;
+      }
+      await run(async () => {
+        try {
+          await call({ action: "releaseIdle", sessionId: session, threadId });
+          if (gone) return;
+          connection.current = "";
+          if (cached(key)?.sessionId === session) remember(key);
+          channel.postMessage("released");
+          current.current.onRelease();
+        } catch {
+          if (!gone) channel.postMessage("protected");
+        }
+      });
+    };
+    return () => { gone = true; channel.close(); };
+  }, [codex, session, threadId, key, project.path]);
   // Publish only phase changes, never message text or individual token deltas.
   const latest = stream.turns[stream.turns.length - 1];
   const turn = active && active !== latest?.id ? stream.turns.find(t => t.id === active) : latest;
@@ -502,6 +532,21 @@ export function CodexChat({
     setBelow(false);
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (!el) return;
+    function toggle(event: Event) {
+      if (!el || !(event.target instanceof HTMLDetailsElement) || !event.target.classList.contains("chat-reasoning")) return;
+      following.current = false;
+      requestAnimationFrame(() => {
+        if (log.current !== el) return;
+        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+        setBelow(!following.current);
+      });
+    }
+    el.addEventListener("toggle", toggle, true);
+    return () => el.removeEventListener("toggle", toggle, true);
+  }, []);
   useLayoutEffect(() => {
     const node = input.current;
     if (node && visible && composerExpanded && !prompt) {
