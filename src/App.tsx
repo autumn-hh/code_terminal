@@ -20,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings,
   Square,
   SquareStack,
@@ -218,6 +219,10 @@ function directoryErrorMessage(error: unknown, action: string) {
   return `${action}失败：${detail.replace(/^Error:\s*/, "")}`;
 }
 
+function normalizeProjectSearch(value: string) {
+  return value.toLowerCase().replace(/\\/g, "/");
+}
+
 export function App() {
   const [sessionLink, setSessionLink] = useState(() => isTauriRuntime() ? null : readSessionLink());
   const [windowProjectId, setWindowProjectId] = useState<string | null>(() =>
@@ -334,6 +339,17 @@ export function App() {
     canStop: false,
   });
   const projectListRef = useRef<HTMLElement | null>(null);
+  const projectSearchRef = useRef<HTMLInputElement>(null);
+  const [projectSearch, setProjectSearch] = useState("");
+  const projectQuery = normalizeProjectSearch(projectSearch.trim());
+  const visibleProjects = useMemo(() => projectQuery
+    ? state.projects.filter(project => normalizeProjectSearch(project.name).includes(projectQuery)
+      || normalizeProjectSearch(project.path).includes(projectQuery))
+    : state.projects, [state.projects, projectQuery]);
+
+  useEffect(() => {
+    if (projectListRef.current) projectListRef.current.scrollTop = 0;
+  }, [projectQuery]);
   const settingsMenuRef = useRef<HTMLDivElement | null>(null);
   const backgroundTriggerRef = useRef<HTMLButtonElement | null>(null);
   const backgroundPopoverRef = useRef<HTMLElement | null>(null);
@@ -1762,8 +1778,34 @@ export function App() {
           </div>
 
           <div className="sidebar-section-heading">
-            <span>工作区 <small>{state.projects.length}</small></span>
+            <span>工作区 <small>{projectQuery && visibleProjects.length + "/"}{state.projects.length}</small></span>
             {!showSidebarBrand && projectActions}
+          </div>
+
+          <div className="project-search">
+            <Search size={14} aria-hidden="true" />
+            <input
+              ref={projectSearchRef}
+              aria-label="搜索项目名称或路径"
+              placeholder="搜索项目名称或路径"
+              value={projectSearch}
+              onChange={event => setProjectSearch(event.target.value)}
+              onKeyDown={event => {
+                if (event.key !== "Escape" || !projectSearch) return;
+                event.stopPropagation();
+                if (event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                setProjectSearch("");
+              }}
+            />
+            {projectSearch && (
+              <button type="button" aria-label="清空搜索" onClick={() => {
+                setProjectSearch("");
+                projectSearchRef.current?.focus();
+              }}>
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
           </div>
 
           <nav
@@ -1776,7 +1818,9 @@ export function App() {
                 打开一个项目目录
               </button>
             ) : (
-              state.projects.map((project) => {
+              visibleProjects.length === 0 ? (
+                <div className="project-search-empty" role="status">未找到匹配的项目</div>
+              ) : visibleProjects.map((project) => {
                 const isActiveProject = project.id === currentProject?.id;
                 const sessionsHere = panes.map(p => chatStates[paneKey(project.id, p)]);
                 const running = sessionsHere.filter(s => s?.turnActive).length;

@@ -449,7 +449,13 @@ fn connected_session(project: &str, cwd: &str) -> Result<Arc<Session>, String> {
 fn delete_thread(cwd: &str, id: &str, mut rpc: impl FnMut(&str, Value) -> Response) -> Response {
     let read = rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
     validate_thread(&read["thread"], cwd, Some(id))?;
-    rpc("thread/delete", json!({"threadId":id}))
+    rpc("thread/delete", json!({"threadId":id})).map_err(|error| {
+        if error.contains("already has an active writer") {
+            "此会话仍被占用，请退出其他窗口或终端中打开的这条 Codex 会话后重试".to_owned()
+        } else {
+            error
+        }
+    })
 }
 
 fn delete_history(project: &str, cwd: &str, request: &Value) -> Response {
@@ -479,7 +485,11 @@ fn delete_history(project: &str, cwd: &str, request: &Value) -> Response {
             }
             Some(guard)
         } else { None };
-        let chat = connected_session(project, cwd)?;
+        // An idle thread still holds its writer. Delete through its owning app-server.
+        let chat = match &live {
+            Some(owner) if !owner.stream.lock().unwrap().disconnected => Arc::clone(owner),
+            _ => connected_session(project, cwd)?,
+        };
         let response = delete_thread(cwd, &id, |method, params| chat.call(method, params))?;
         sessions().lock().unwrap().live.retain(|_, s| s.thread_id.get() != Some(&id));
         Ok(response)
@@ -747,6 +757,10 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
         "models" => chat.call("model/list", json!({"limit":100})),
         "send" | "steer" => {
             let _guard = chat.sending.try_lock().map_err(|_| "消息发送中")?;
+            // A delete may have finished after this request cloned the session.
+            if !sessions().lock().unwrap().live.contains_key(key) {
+                return Err("会话已关闭或删除".into());
+            }
             let text = request["text"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty() && s.len() <= 512 * 1024)
@@ -803,6 +817,18 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletion_explains_writer_conflicts_and_preserves_other_errors() {
+        let id = Uuid::new_v4().to_string();
+        let fail = |message: &str| delete_thread(".", &id, |method, _| match method {
+            "thread/read" => Ok(json!({"thread":{"id":id,"cwd":"."}})),
+            "thread/delete" => Err(message.to_owned()),
+            _ => panic!("unexpected method {method}"),
+        }).unwrap_err();
+        assert!(fail(&format!("thread {id} already has an active writer")).contains("仍被占用"));
+        assert_eq!(fail("permission denied"), "permission denied");
+    }
 
     #[test]
     fn delete_requires_confirmed_matching_idle_root_thread() {

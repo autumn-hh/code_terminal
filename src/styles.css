@@ -486,6 +486,57 @@ textarea {
   font-variant-numeric: tabular-nums;
 }
 
+.project-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 6px 6px;
+  padding: 0 5px 0 8px;
+  min-height: 30px;
+  border: 1px solid var(--app-border);
+  border-radius: 7px;
+  color: var(--app-muted);
+  font-size: 13px;
+}
+
+.project-search:focus-within {
+  border-color: var(--terminal-accent, #4385f5);
+}
+
+.project-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--app-text);
+  border: 0;
+  outline: none;
+}
+
+.project-search input::placeholder {
+  color: var(--app-muted);
+}
+
+.project-search button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.project-search button:hover {
+  color: var(--app-text);
+  background: var(--app-sidebar-strong);
+}
+
+.project-search-empty {
+  padding: 10px;
+  color: var(--app-muted);
+  font-size: 13px;
+}
+
 .project-list {
   display: flex;
   flex: 1;
