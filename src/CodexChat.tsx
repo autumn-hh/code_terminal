@@ -164,7 +164,7 @@ export function CodexChat({
   onStatus: (status: ChatStatus) => void;
   onFinish: () => void;
   onSent: () => void;
-  onRelease: () => void;
+  onRelease: (provider: Provider) => void;
   onTerminal: (threadId: string) => void;
 }) {
   const catalog = "code-terminal.chat." + project.id;
@@ -321,7 +321,7 @@ export function CodexChat({
           connection.current = "";
           if (cached(key)?.sessionId === session) remember(key);
           channel.postMessage("released");
-          current.current.onRelease();
+          current.current.onRelease("codex");
         } catch {
           if (!gone) channel.postMessage("protected");
         }
@@ -629,6 +629,28 @@ export function CodexChat({
       await call({ action: "interrupt", sessionId: session, turnId: active });
     });
   }
+  const closeBlocked = prompt ? "请先处理待确认的请求"
+    : active ? "请先中断或等待回复完成"
+    : busy ? "请等待当前操作完成"
+    : hasDraft ? "请先发送或清空草稿和附件" : "";
+  function closeConversation() {
+    if (closeBlocked || locked.current || uploading.current) return;
+    void run(async () => {
+      // A failed reconnect may only have a cached connection left.
+      const saved = cached(key);
+      const sessionId = session || (saved?.threadId === threadId ? saved.sessionId : undefined);
+      if (sessionId) {
+        try {
+          await call({ action: codex ? "releaseIdle" : "close", sessionId, threadId });
+        } catch (e) {
+          if (!String(e).includes("会话已关闭")) throw e;
+        }
+      }
+      if (cached(key)?.sessionId === sessionId) remember(key);
+      connection.current = "";
+      current.current.onRelease(provider);
+    });
+  }
   function changeProvider(next: Provider) {
     if (busy || active || locked.current || provider === next) return;
     // Restore this provider on return without exposing its messages to the other CLI.
@@ -821,7 +843,7 @@ export function CodexChat({
         )}
         {(offline || error || stream.warning) && (
           <div className="chat-error" role="alert">
-            {offline || error || stream.warning}
+            {error || offline || stream.warning}
             {offline && (
               <button
                 disabled={busy}
@@ -1138,6 +1160,12 @@ export function CodexChat({
           {!composerExpanded && active && !prompt && (
             <button type="button" className="chat-fold-stop" disabled={busy} onClick={interrupt} aria-label="中断回复">
               <Square size={13} fill="currentColor" />中断
+            </button>
+          )}
+          {(session || threadId || offline) && (
+            <button type="button" disabled={!!closeBlocked} onClick={closeConversation}
+              title={closeBlocked || "关闭当前会话，保留历史记录"}>
+              <X size={14} aria-hidden="true" />关闭会话
             </button>
           )}
         </div>

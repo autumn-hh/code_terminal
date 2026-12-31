@@ -2538,9 +2538,9 @@ export function App() {
                       }}
                       onFinish={() => void loadCodexSessions(project)}
                       onSent={() => recordUse(project.id)}
-                      onRelease={() => {
-                        setChatTargets(prev => ({ ...prev, [key]: { projectId: project.id, provider: "codex", serial: (prev[key]?.serial ?? 0) + 1 } }));
-                        setChatStates(prev => ({ ...prev, [key]: { provider: "codex", busy: false, pending: false } }));
+                      onRelease={(provider) => {
+                        setChatTargets(prev => ({ ...prev, [key]: { projectId: project.id, provider, serial: (prev[key]?.serial ?? 0) + 1 } }));
+                        setChatStates(prev => ({ ...prev, [key]: { provider, busy: false, pending: false } }));
                       }}
                       onTerminal={(id) => void resumeCodexSession(project.id, id, chat?.title || "Codex", true)}
                     />
