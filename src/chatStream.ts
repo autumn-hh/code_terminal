@@ -77,12 +77,24 @@ export type ChatEvent = {
 export type Stream = {
   threadId: string;
   turns: Turn[];
+  historyCursor?: string | null;
   pending: Prompt[];
   active?: string;
   usage?: Usage;
   warning?: string;
   retry?: { turnId?: string; message: string };
 };
+
+export function prependHistory(state: Stream, page: { turns: Turn[]; historyCursor: string | null }): Stream {
+  // A page may overlap a turn already updated by live events.
+  const seen = new Set(state.turns.map(turn => turn.id));
+  const older = page.turns.filter(turn => {
+    if (seen.has(turn.id)) return false;
+    seen.add(turn.id);
+    return true;
+  });
+  return { ...state, turns: [...older, ...state.turns], historyCursor: page.historyCursor };
+}
 
 // A completion may omit items that have already arrived individually.
 export function mergeTurn(state: Stream, turn: Turn): Stream {

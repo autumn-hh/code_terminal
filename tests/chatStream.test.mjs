@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { contextPercent, mergeTurn, receive, restoreUsage } from "../.test-dist/chatStream.js";
+import { contextPercent, mergeTurn, prependHistory, receive, restoreUsage } from "../.test-dist/chatStream.js";
+
+test("earlier history preserves the live turn, prompts and page order across overlaps", () => {
+  const live = { id: "3", status: "inProgress", items: [{ id: "streaming" }] };
+  const state = { threadId: "t", turns: [live], active: "3", pending: [{ id: "prompt" }], historyCursor: "older" };
+  const page = { turns: ["1", "2", "2", "3"].map(id => ({ id, status: "completed", items: [] })), historyCursor: null };
+  const result = prependHistory(state, page);
+  assert.deepEqual(result.turns.map(turn => turn.id), ["1", "2", "3"]);
+  assert.equal(result.turns[2], live);
+  assert.equal(result.active, state.active);
+  assert.equal(result.pending, state.pending);
+  assert.equal(result.historyCursor, null);
+  assert.deepEqual(state.turns, [live]);
+});
 
 test("context ring uses the current window rather than cumulative usage and handles missing capacity", () => {
   const usage = { total: { totalTokens: 950000 }, last: { totalTokens: 12500 }, modelContextWindow: 100000 };

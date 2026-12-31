@@ -29,7 +29,8 @@ mod claude_cli;
 
 type Response = Result<Value, String>;
 const MAX_SESSIONS: usize = 12;
-const MAX_LINE: u64 = 32 << 20;
+const MAX_LINE: u64 = 128 << 20;
+const HISTORY_PAGE: usize = 20;
 const MAX_EVENTS: usize = 4096;
 const MAX_BYTES: usize = 8 << 20;
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
@@ -49,13 +50,13 @@ struct Stream {
     active_turn: Option<String>,
     token_usage: Option<Value>,
     last_finished: Option<Instant>,
-    disconnected: bool,
+    disconnect: Option<String>,
 }
 
 impl Stream {
     // A background tab can stop polling for longer than IDLE during a turn.
     fn expired(&self, accessed: Instant) -> bool {
-        self.disconnected
+        self.disconnect.is_some()
             || (self.active_turn.is_none()
                 && self.approvals.is_empty()
                 && self.last_finished.map_or(accessed, |at| at.max(accessed)).elapsed() >= IDLE)
@@ -101,8 +102,8 @@ impl Stream {
     }
 
     fn poll(&self, after: u64) -> Response {
-        if self.disconnected && after >= self.cursor {
-            return Err("Codex 服务已断开，请重新打开会话".into());
+        if let Some(reason) = self.disconnect.as_ref().filter(|_| after >= self.cursor) {
+            return Err(reason.clone());
         }
         let base = self.cursor - self.events.len() as u64;
         let start = after.clamp(base, self.cursor);
@@ -140,6 +141,19 @@ struct Session {
     writer: mpsc::SyncSender<Value>,
     sending: Mutex<()>,
     _process: HistoryProcess,
+}
+
+fn read_message(reader: &mut impl BufRead, line: &mut Vec<u8>, limit: u64) -> Response {
+    line.clear();
+    let size = reader.take(limit + 1).read_until(b'\n', line)
+        .map_err(|e| format!("读取 Codex 响应失败：{e}"))?;
+    if size as u64 > limit {
+        return Err(format!("Codex 单条响应超过 {} MiB，请在终端打开会话", limit >> 20));
+    }
+    if line.last() != Some(&b'\n') {
+        return Err("Codex 服务已断开，请重新打开会话".into());
+    }
+    serde_json::from_slice(line).map_err(|_| "Codex 响应格式无效".into())
 }
 
 impl Session {
@@ -183,23 +197,22 @@ impl Session {
         let weak = Arc::downgrade(&session);
         thread::spawn(move || {
             let mut line = Vec::new();
-            loop {
-                line.clear();
-                let Ok(size) = output.by_ref().take(MAX_LINE).read_until(b'\n', &mut line) else {
-                    break;
+            let reason = loop {
+                let msg = match read_message(&mut output, &mut line, MAX_LINE) {
+                    Ok(msg) => msg,
+                    Err(reason) => break reason,
                 };
-                if size == 0 || size as u64 >= MAX_LINE {
-                    break;
-                }
                 let Some(chat) = weak.upgrade() else { return };
-                let Ok(msg) = serde_json::from_slice::<Value>(&line) else {
-                    break;
-                };
-                chat.receive(msg, size);
-            }
+                chat.receive(msg, line.len());
+                if line.capacity() > MAX_BYTES {
+                    line = Vec::new();
+                }
+            };
             if let Some(chat) = weak.upgrade() {
-                chat.stream.lock().unwrap().disconnected = true;
-                chat.pending.lock().unwrap().clear();
+                chat.stream.lock().unwrap().disconnect = Some(reason.clone());
+                for (_, tx) in chat.pending.lock().unwrap().drain() {
+                    let _ = tx.send(Err(reason.clone()));
+                }
             }
         });
         Ok(session)
@@ -284,6 +297,9 @@ impl Session {
         let (tx, rx) = mpsc::channel();
         {
             let mut pending = self.pending.lock().unwrap();
+            if let Some(reason) = &self.stream.lock().unwrap().disconnect {
+                return Err(reason.clone());
+            }
             if pending.len() >= 8 {
                 return Err("Codex 服务繁忙".into());
             }
@@ -293,7 +309,10 @@ impl Session {
             .write(json!({"id":id,"method":method,"params":params}))
             .and_then(|_| {
                 rx.recv_timeout(timeout)
-                    .map_err(|_| format!("Codex {method} 超时或服务断开，请检查会话状态"))?
+                    .map_err(|err| match err {
+                        mpsc::RecvTimeoutError::Timeout => format!("Codex {method} 请求超时，请重试"),
+                        mpsc::RecvTimeoutError::Disconnected => format!("Codex {method} 服务已断开"),
+                    })?
             });
         self.pending.lock().unwrap().remove(&id);
         result
@@ -389,6 +408,40 @@ fn latest_usage(tail: &[u8]) -> Option<Value> {
             "modelContextWindow": info["model_context_window"].as_u64(),
         }))
     })
+}
+
+fn history_page(chat: &Session, id: &str, cursor: Option<&str>) -> Response {
+    let page = chat.call("thread/turns/list", json!({
+        "threadId": id, "limit": HISTORY_PAGE, "sortDirection": "desc",
+        "itemsView": "full", "cursor": cursor
+    }))?;
+    chronological_page(page)
+}
+
+fn chronological_page(mut page: Value) -> Response {
+    let mut turns = page["data"].take();
+    turns.as_array_mut().ok_or("Codex 历史分页格式无效")?.reverse();
+    let mut result = json!({"historyCursor":page["nextCursor"]});
+    result["turns"] = turns;
+    Ok(result)
+}
+
+fn recent_history(chat: &Session, id: &str, result: &mut Value) -> Result<(), String> {
+    match history_page(chat, id, None) {
+        Ok(mut page) => {
+            result["thread"]["id"] = json!(id);
+            result["thread"]["turns"] = page["turns"].take();
+            result["historyCursor"] = page["historyCursor"].take();
+        }
+        // Legacy servers without turn pagination still support full snapshots.
+        Err(err) if err.to_ascii_lowercase().contains("method not found")
+            || err.contains("unknown variant `thread/turns/list`") => {
+            let mut read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
+            result["thread"] = read["thread"].take();
+        }
+        Err(err) => return Err(err),
+    }
+    Ok(())
 }
 
 fn validate_thread(thread: &Value, cwd: &str, expected: Option<&str>) -> Result<String, String> {
@@ -489,7 +542,7 @@ fn delete_history(project: &str, cwd: &str, request: &Value) -> Response {
         let _sending = live.as_deref().map(lock_idle).transpose()?;
         // An idle thread still holds its writer. Delete through its owning app-server.
         let chat = match &live {
-            Some(owner) if !owner.stream.lock().unwrap().disconnected => Arc::clone(owner),
+            Some(owner) if owner.stream.lock().unwrap().disconnect.is_none() => Arc::clone(owner),
             _ => connected_session(project, cwd)?,
         };
         let response = delete_thread(cwd, &id, |method, params| chat.call(method, params))?;
@@ -548,11 +601,17 @@ fn open(project: &str, cwd: &str, request: &Value) -> Response {
             params["config"] = room_memory::discussion_config(&chat)?;
         }
         let mut response = if let Some(id) = resume {
-            let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
+            let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":false}))?;
             validate_thread(&read["thread"], cwd, Some(id))?;
-            drop(read);
             params["threadId"] = json!(id);
-            chat.call("thread/resume", params)?
+            params["excludeTurns"] = json!(true);
+            let mut resumed = chat.call("thread/resume", params)?;
+            // Older servers ignore excludeTurns and already return all turns.
+            if !resumed["thread"]["turns"].as_array().is_some_and(|t| !t.is_empty()) {
+                validate_thread(&resumed["thread"], cwd, Some(id))?;
+                recent_history(&chat, id, &mut resumed)?;
+            }
+            resumed
         } else {
             chat.call("thread/start", params)?
         };
@@ -750,17 +809,21 @@ pub(crate) fn chat_request(project_id: &str, cwd: &Path, uploads: &Path, request
     *chat.last_access.lock().unwrap() = Instant::now();
     let id = chat.thread_id.get().ok_or("会话未就绪")?;
     match action {
+        "history" => {
+            let cursor = request["cursor"].as_str().filter(|s| !s.is_empty())
+                .ok_or("缺少历史分页游标")?;
+            history_page(&chat, id, Some(cursor))
+        }
         "snapshot" => {
             let mut result = chat.settings.get().cloned().unwrap_or_else(|| json!({}));
             {
                 let stream = chat.stream.lock().unwrap();
-                if stream.disconnected {
-                    return Err("Codex 服务已断开，请重新打开会话".into());
+                if let Some(reason) = &stream.disconnect {
+                    return Err(reason.clone());
                 }
                 stream.snapshot_into(&mut result);
             }
-            let read = chat.call("thread/read", json!({"threadId":id,"includeTurns":true}))?;
-            result["thread"] = read["thread"].clone();
+            recent_history(&chat, id, &mut result)?;
             result["sessionId"] = json!(key);
             Ok(result)
         }
@@ -883,6 +946,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn history_is_chronological_and_retains_the_opaque_cursor() {
+        let page = chronological_page(json!({"data":[{"id":2},{"id":1}],"nextCursor":"older"})).unwrap();
+        assert_eq!(page, json!({"turns":[{"id":1},{"id":2}],"historyCursor":"older"}));
+        assert!(chronological_page(json!({})).is_err());
+    }
+
+    #[test]
+    fn rpc_reader_distinguishes_limit_eof_and_malformed_messages() {
+        let mut buf = Vec::new();
+        let mut read = |mut bytes: &[u8]| read_message(&mut bytes, &mut buf, 3);
+        assert_eq!(read(b"{}\n").unwrap(), json!({}));
+        assert!(read(b"[1]\n").unwrap_err().contains("超过"));
+        assert!(read(b"{").unwrap_err().contains("断开"));
+        assert!(read(b"!\n").unwrap_err().contains("格式"));
+    }
+
+    #[test]
     fn deletion_explains_writer_conflicts_and_preserves_other_errors() {
         let id = Uuid::new_v4().to_string();
         let fail = |message: &str| delete_thread(".", &id, |method, _| match method {
@@ -972,9 +1052,9 @@ mod tests {
         assert!(stream.expired(old));
         stream.push(json!({"method":"turn/started","params":{"turn":{"id":"t"}}}), 1);
         assert!(!stream.expired(old));
-        stream.disconnected = true;
+        stream.disconnect = Some("closed".into());
         assert!(stream.expired(Instant::now()));
-        stream.disconnected = false;
+        stream.disconnect = None;
         stream.push(json!({"method":"turn/completed"}), 1);
         assert!(!stream.expired(old));
         stream.last_finished = Some(old);

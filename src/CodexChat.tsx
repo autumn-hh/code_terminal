@@ -5,7 +5,7 @@ import { McpPanel } from "./McpPanel";
 import { historyChannel, codexSessionProjectKey, openChatRequest, ProjectCatalog } from "./codexSessionCache";
 import { ChatImage, ChatMessages } from "./ChatMessages";
 import { ChatApproval } from "./ChatApproval";
-import { contextPercent, mergeTurn, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
+import { contextPercent, mergeTurn, prependHistory, receive, restoreUsage, type ChatEvent, type Stream, type Turn } from "./chatStream";
 import { paneKey, panes, type Pane } from "./chatPanes";
 import type { Project } from "./types";
 import { ChatPicker } from "./ChatPicker";
@@ -81,6 +81,7 @@ type Snapshot = {
   effort?: string;
   sessionId: string;
   thread: { id: string; turns: Turn[] };
+  historyCursor?: string | null;
   model: string;
   sandbox: { type: string };
   activeTurnId?: string;
@@ -188,6 +189,10 @@ export function CodexChat({
   const key = codex ? base : base + "." + provider;
   const [effort, setEffort] = useState(() => preference(key + ".effort"));
   const [stream, setStream] = useState<Stream>(empty);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const historyRequest = useRef(0);
+  const historyAnchor = useRef<{ element: Element; top: number }>();
   const usagePrefix = catalog + ".codex.usage.";
   useEffect(() => {
     const usage = stream.usage;
@@ -341,7 +346,37 @@ export function CodexChat({
     });
   }, [active, busy, threadId, prompt, provider, model, hasDraft, session, turnId, state, phase, disconnected]);
 
+  function resetHistory() {
+    historyRequest.current++;
+    historyAnchor.current = undefined;
+    setLoadingHistory(false);
+    setHistoryError("");
+  }
+
+  async function loadHistory() {
+    const cursor = stream.historyCursor;
+    if (!session || !cursor || loadingHistory) return;
+    const request = ++historyRequest.current;
+    setLoadingHistory(true);
+    setHistoryError("");
+    try {
+      const page = await call<{ turns: Turn[]; historyCursor: string | null }>({ action: "history", sessionId: session, cursor });
+      if (request !== historyRequest.current || connection.current !== session) return;
+      if (page.historyCursor === cursor) throw new Error("历史分页未前进，请重试");
+      const element = log.current?.querySelector(".chat-turn");
+      if (element && log.current?.clientHeight) {
+        historyAnchor.current = { element, top: element.getBoundingClientRect().top };
+      }
+      setStream(prev => prependHistory(prev, page));
+    } catch (e) {
+      if (request === historyRequest.current && connection.current === session) setHistoryError(String(e));
+    } finally {
+      if (request === historyRequest.current) setLoadingHistory(false);
+    }
+  }
+
   function adopt(data: Snapshot) {
+    resetHistory();
     const { sessionId, thread } = data;
     const actual = data.sandbox.type;
     const mode = data.permissionMode ?? (actual === "readOnly" ? "read-only" : "workspace-write");
@@ -364,6 +399,7 @@ export function CodexChat({
     setStream(previous => ({
       threadId: thread.id,
       turns: thread.turns ?? [],
+      historyCursor: data.historyCursor,
       pending: data.pending ?? [],
       active: data.activeTurnId,
       usage: codex ? restoreUsage(previous, thread.id, data.tokenUsage, cachedUsage) : undefined,
@@ -565,6 +601,12 @@ export function CodexChat({
     }
   }, [draft, visible, composerExpanded, prompt]);
   useLayoutEffect(() => {
+    const anchor = historyAnchor.current;
+    historyAnchor.current = undefined;
+    if (anchor && visible && log.current?.contains(anchor.element)) {
+      log.current.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
+      return;
+    }
     if (visible && following.current) bottom();
   }, [stream.turns, visible, prompt, composerExpanded]);
 
@@ -597,6 +639,7 @@ export function CodexChat({
     setEffort(preference((next === "codex" ? base : base + "." + next) + ".effort"));
     setModel("");
     setSession("");
+    resetHistory();
     setStream(empty);
     setOffline("");
     setError("");
@@ -746,6 +789,16 @@ export function CodexChat({
         }}
       >
         <div className="chat-column">
+          {codex && session && stream.historyCursor && (
+            <div className="chat-meta">
+              <div className="chat-picker-heading" style={{ justifyContent: "center" }}>
+                <button disabled={loadingHistory || busy || !!offline} onClick={loadHistory}>
+                  {loadingHistory ? "正在加载…" : "加载更早的消息"}
+                </button>
+              </div>
+              {historyError && <span role="alert">{historyError}</span>}
+            </div>
+          )}
           {!stream.turns.length && !offline && (
             <div className="chat-empty">
               <h2>{busy ? "正在连接 " + name + "…" : (threadId && target?.title) || "今天想做什么？"}</h2>
