@@ -177,6 +177,10 @@ pub(super) fn list(cwd: &str) -> Value {
     let Some(dir) = project_dir(cwd) else {
         return json!([]);
     };
+    list_in(&dir, cwd)
+}
+
+fn list_in(dir: &Path, cwd: &str) -> Value {
     let mut files = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -200,7 +204,7 @@ pub(super) fn list(cwd: &str) -> Value {
             Some((time, id, path))
         })
         .collect::<Vec<_>>();
-    files.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
+    files.sort_unstable_by(|a, b| b.cmp(a));
     Value::Array(
         files
             .into_iter()
@@ -208,7 +212,6 @@ pub(super) fn list(cwd: &str) -> Value {
                 let (title, _, _) = transcript(&path, cwd, &id, true)?;
                 Some(json!({"id":id,"cwd":cwd,"updatedAt":time,"title":title,"provider":"claude"}))
             })
-            .take(50)
             .collect(),
     )
 }
@@ -240,6 +243,27 @@ pub(super) fn restore(cwd: &str, id: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_history_lists_older_sessions_in_project_only() {
+        let dir = env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let cwd = dir.to_str().unwrap();
+        for n in 0..52 {
+            let id = Uuid::new_v4().to_string();
+            let path = dir.join(format!("{id}.jsonl"));
+            let workspace = if n == 51 { ".." } else { cwd };
+            let row = json!({"sessionId":id,"cwd":workspace,"type":"user","message":{"content":"test"}});
+            fs::write(&path, row.to_string()).unwrap();
+            let time = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n);
+            fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+        }
+        let rows = list_in(&dir, cwd);
+        assert_eq!(rows.as_array().unwrap().len(), 51);
+        assert_eq!(rows[0]["updatedAt"], 1_700_000_050);
+        assert_eq!(rows[50]["updatedAt"], 1_700_000_000);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn delete_only_the_matching_claude_transcript() {

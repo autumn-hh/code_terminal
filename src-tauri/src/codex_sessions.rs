@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     io::{Read, Write},
     process::{Child, ChildStdout, Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -225,7 +226,7 @@ fn query_codex_sessions(
             .stdin
             .as_mut()
             .ok_or_else(|| "无法连接 Codex 会话服务".to_string())?;
-        let requests = [
+        let mut requests = [
             json!({
                 "method": "initialize",
                 "id": 0,
@@ -250,6 +251,8 @@ fn query_codex_sessions(
                     "params": {
                         "archived": false,
                         "cwd": cwd,
+                        "modelProviders": [],
+                        "sortKey": "updated_at",
                         "limit": limit.clamp(1, 50)
                     }
                 }),
@@ -268,7 +271,11 @@ fn query_codex_sessions(
             .and_then(|_| stdin.flush())
             .map_err(|error| format!("请求 Codex 历史会话失败：{error}"))?;
 
-        let deadline = Instant::now() + timeout;
+        let mut page_id = 1_u64;
+        let mut cursors = HashSet::new();
+        let mut sessions = Vec::new();
+        let mut deadline = Instant::now() + timeout;
+        let overall_deadline = Instant::now() + Duration::from_secs(60);
         let mut pending = Vec::new();
         let mut buffer = [0_u8; 8192];
         let mut received = 0;
@@ -297,7 +304,7 @@ fn query_codex_sessions(
                 let Ok(message) = serde_json::from_slice::<Value>(&line) else {
                     continue;
                 };
-                if message.get("id").and_then(Value::as_u64) != Some(1) {
+                if message.get("id").and_then(Value::as_u64) != Some(page_id) {
                     continue;
                 }
 
@@ -320,18 +327,39 @@ fn query_codex_sessions(
                     return Ok(session.into_iter().collect());
                 }
 
-                let sessions = message
+                let items = message
                     .pointer("/result/data")
                     .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(session_summary_from_value)
-                            .take(limit)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                return Ok(sessions);
+                    .ok_or("Codex 历史会话列表格式异常")?;
+                sessions.extend(
+                    items.iter().filter_map(session_summary_from_value)
+                        .filter(|row| row.cwd == cwd || same_workspace(cwd, &row.cwd)),
+                );
+                let next = &message["result"]["nextCursor"];
+                if next.is_null() || next == "" {
+                    sessions.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+                    let mut ids = HashSet::new();
+                    sessions.retain(|row| ids.insert(row.id.clone()));
+                    return Ok(sessions);
+                }
+                let cursor = next.as_str().ok_or("Codex 历史会话分页格式异常")?;
+                if !cursors.insert(cursor.to_owned()) {
+                    return Err("Codex 历史会话分页游标重复".into());
+                }
+                // Continue even when filtering child threads removed the entire page.
+                page_id += 1;
+                let page = &mut requests[2];
+                page["id"] = json!(page_id);
+                page["params"]["cursor"] = next.clone();
+                let request = format!("{page}\n");
+                if request.len() > MAX_HISTORY_REQUEST_BYTES {
+                    return Err("Codex 历史会话分页请求过长".into());
+                }
+                stdin.write_all(request.as_bytes())
+                    .and_then(|_| stdin.flush())
+                    .map_err(|error| format!("请求 Codex 历史会话失败：{error}"))?;
+                received = pending.len();
+                deadline = (Instant::now() + timeout).min(overall_deadline);
             }
         }
     })();
@@ -468,6 +496,34 @@ mod tests {
         // Separate the JSON protocol from the Rust test harness's inline label.
         println!();
         match mode.as_str() {
+            "pages" | "cursor-loop" => {
+                let a = json!({"id":uuid::Uuid::new_v4(),"cwd":"/test","name":"old","updatedAt":1});
+                let b = json!({"id":uuid::Uuid::new_v4(),"cwd":"/test","name":"second","updatedAt":2});
+                println!("{}", json!({"id":1,"result":{"data":[a],"nextCursor":"c1"}}));
+                let check = |id: u64, cursor: &str| {
+                    std::io::stdout().flush().unwrap();
+                    let line = stdin.lock().lines().next().unwrap().unwrap();
+                    let request = serde_json::from_str::<serde_json::Value>(&line).unwrap();
+                    assert_eq!(request, json!({"id":id,"method":"thread/list","params":{
+                        "cwd":"/test","limit":1,"archived":false,"cursor":cursor,
+                        "modelProviders":[],"sortKey":"updated_at"
+                    }}));
+                };
+                check(2, "c1");
+                let mut child = b.clone();
+                child["agentRole"] = json!("worker");
+                let next = if mode == "cursor-loop" { "c1" } else { "c2" };
+                println!("{}", json!({"id":2,"result":{"data":[child],"nextCursor":next}}));
+                if mode == "pages" {
+                    check(3, "c2");
+                    println!("{}", json!({"id":3,"result":{"data":[b],"nextCursor":"c3"}}));
+                    check(4, "c3");
+                    let mut latest = a;
+                    latest["name"] = json!("latest");
+                    latest["updatedAt"] = json!(3);
+                    println!("{}", json!({"id":4,"result":{"data":[latest],"nextCursor":null}}));
+                }
+            }
             "success" => println!("{}", json!({"id":1,"result":{"data":[]}})),
             "error" => println!("{}", json!({"id":1,"error":{"message":"fixture rejected"}})),
             "oversized" => println!("{}", "x".repeat(super::MAX_HISTORY_RESPONSE_BYTES + 1)),
@@ -529,6 +585,24 @@ mod tests {
             let running = GetExitCodeProcess(handle, &mut code) != 0 && code == 259;
             CloseHandle(handle);
             running
+        }
+    }
+
+    #[test]
+    fn history_pages_continue_past_children_keep_latest_and_reject_cursor_cycles() {
+        for mode in ["pages", "cursor-loop"] {
+            let marker = env::temp_dir().join(format!("code-terminal-pages-{}", uuid::Uuid::new_v4()));
+            let mut command = fixture_command(mode, &marker);
+            let result = query_codex_sessions(&mut command, "/test", 1, None, Duration::from_secs(2));
+            fs::remove_file(marker).unwrap();
+            if mode == "cursor-loop" {
+                assert!(result.unwrap_err().contains("游标重复"));
+            } else {
+                let sessions = result.unwrap();
+                assert_eq!(sessions.len(), 2);
+                assert_eq!(sessions[0].title, "latest");
+                assert_eq!(sessions[1].title, "second");
+            }
         }
     }
 
@@ -599,6 +673,17 @@ mod tests {
     #[test]
     fn normalizes_multiline_session_titles() {
         assert_eq!(normalize_title("  first\n  second  "), "first second");
+    }
+
+    #[test]
+    #[ignore = "requires local Codex and reads current workspace session metadata"]
+    fn real_workspace_history() {
+        let cwd = std::env::current_dir().unwrap();
+        let cwd = cwd.parent().unwrap().to_str().unwrap();
+        let rows = super::list_codex_sessions(cwd, 50, None).unwrap();
+        assert!(rows.windows(2).all(|pair| pair[0].updated_at >= pair[1].updated_at));
+        assert!(rows.iter().all(|r| r.cwd == cwd || super::same_workspace(cwd, &r.cwd)));
+        println!("Workspace sessions: {}", rows.len());
     }
 
     #[test]

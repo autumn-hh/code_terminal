@@ -345,7 +345,7 @@ textarea {
 
 .project-root {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 66px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
   min-height: 40px;
@@ -436,7 +436,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 2px;
-  width: 66px;
+  flex: none;
 }
 
 .sidebar-new-terminal {
@@ -725,6 +725,15 @@ textarea {
 }
 
 .project-time {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
   align-self: center;
   margin-top: 0;
   color: var(--app-soft);
@@ -733,6 +742,11 @@ textarea {
   line-height: 1;
   white-space: nowrap;
 }
+
+.project-time:not([aria-pressed=true], :hover, :focus-visible) svg { visibility: hidden; }
+.project-time:is([aria-pressed=true], :hover, :focus-visible),
+.project-root-actions .sidebar-icon[aria-pressed=true] { color: var(--terminal-accent); }
+.project-time:focus-visible { outline: 2px solid var(--terminal-accent); }
 
 .project-remove-button {
   display: inline-flex;

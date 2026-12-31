@@ -1,8 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, historyChannel, openChatRequest, ProjectCatalog } from "../.test-dist/codexSessionCache.js";
+import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, historyChannel, openChatRequest, orderedProjects, recentSessions, ProjectCatalog } from "../.test-dist/codexSessionCache.js";
 
 const project = { id: "project-a", path: "/workspace/alpha" };
+
+test("project usage, pins and manual ordering leave saved order intact", () => {
+  const rows = ["a", "b", "c"].map((id, i) => ({ id, lastOpenedAt: i + 1 }));
+  const ids = (activity, pins = [], manual = false) => orderedProjects(rows, activity, pins, manual).map(p => p.id);
+  assert.deepEqual(ids({}), ["c", "b", "a"]);
+  assert.deepEqual(ids({ b: 4.2, c: 4.1 }), ["b", "c", "a"]);
+  assert.deepEqual(ids({ b: 4 }, ["a"]), ["a", "b", "c"]);
+  assert.deepEqual(ids({ c: 8 }, [], true), ["a", "b", "c"]);
+  assert.equal(rows[2].lastOpenedAt, 3);
+});
+
+test("complete history replaces stale pages and keeps distinct providers sorted by activity", async () => {
+  const storage = memoryStorage();
+  const cache = new CodexSessionCache(() => storage);
+  await cache.load(project, async () => [session("archived")]);
+  const rows = Array.from({ length: 127 }, (_, i) => session(String(i), "same", i));
+  const all = await cache.load(project, async () => rows, "complete");
+  assert.equal(all.length, 127);
+  assert.equal(all[0].id, "126");
+  const combined = recentSessions([...all, { ...rows[0], updatedAt: 130 },
+    { ...rows[0], provider: "claude", updatedAt: 129 }, { ...rows[0], provider: "gemini", updatedAt: 128 }]);
+  assert.equal(combined.length, 129);
+  assert.deepEqual(combined.slice(0, 4).map(row => row.updatedAt), [130, 129, 128, 126]);
+});
 
 test("permission changes resume the same thread with the model selected before sending", () => {
   for (const sandbox of ["inherit", "read-only", "workspace-write", "danger-full-access"]) {

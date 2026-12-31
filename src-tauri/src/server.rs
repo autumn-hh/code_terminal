@@ -752,13 +752,9 @@ async fn set_active_project(
     authorize(&state.config, &headers, query.token.as_deref())?;
     let next_state = {
         let mut current = state.state_store.lock().map_err(lock_error)?;
-        if !current
-            .projects
-            .iter()
-            .any(|project| project.id == request.project_id)
-        {
-            return Err(ApiError::bad_request("项目不存在"));
-        }
+        let project = current.projects.iter_mut().find(|project| project.id == request.project_id)
+            .ok_or_else(|| ApiError::bad_request("项目不存在"))?;
+        project.last_opened_at = now_unix();
         current.active_project_id = Some(request.project_id);
         save_state_to_disk(&state.config.state_file, &current)?;
         current.clone()
@@ -921,7 +917,7 @@ async fn list_codex_sessions(
         .map_err(|_| ApiError::busy("历史会话查询繁忙，请稍后重试"))?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        codex_sessions::list_codex_sessions(&path, 12, session_id)
+        codex_sessions::list_codex_sessions(&path, 50, session_id)
     })
         .await
         .map_err(|error| ApiError::internal(error.to_string()))?

@@ -240,13 +240,9 @@ fn set_active_project(
 ) -> Result<WorkbenchState, String> {
     {
         let mut state = store.0.lock().map_err(lock_error)?;
-        if !state
-            .projects
-            .iter()
-            .any(|project| project.id == project_id)
-        {
-            return Err("项目不存在".into());
-        }
+        let project = state.projects.iter_mut().find(|project| project.id == project_id)
+            .ok_or("项目不存在")?;
+        project.last_opened_at = now_unix();
         state.active_project_id = Some(project_id);
         save_state_to_disk(&app, &state)?;
     }
@@ -441,7 +437,7 @@ async fn list_codex_sessions(
 ) -> Result<Vec<codex_sessions::CodexSessionSummary>, String> {
     let path = codex_project_path(&store, &project_id)?;
 
-    tauri::async_runtime::spawn_blocking(move || codex_sessions::list_codex_sessions(&path, 12, None))
+    tauri::async_runtime::spawn_blocking(move || codex_sessions::list_codex_sessions(&path, 50, None))
         .await
         .map_err(|error| error.to_string())?
 }

@@ -233,12 +233,16 @@ fn transcript(
 }
 
 pub(super) fn list(cwd: &str) -> Value {
+    list_sessions(cwd, files(cwd))
+}
+
+fn list_sessions(cwd: &str, files: Vec<(u64, PathBuf)>) -> Value {
     let expected = hash(cwd);
     let mut seen = HashSet::new();
-    Value::Array(files(cwd).into_iter().filter_map(|(time, path)| {
+    Value::Array(files.into_iter().filter_map(|(time, path)| {
         let s = transcript(&path, &expected, None, true)?;
         seen.insert(s.id.clone()).then(||json!({"id":s.id,"cwd":cwd,"updatedAt":time,"title":s.title,"provider":"gemini"}))
-    }).take(50).collect())
+    }).collect())
 }
 
 pub(super) fn models(cwd: &str) -> Value {
@@ -348,6 +352,28 @@ pub(super) fn restore(cwd: &str, id: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_history_lists_older_sessions_and_keeps_newest_copy() {
+        let root = env::temp_dir().join(Uuid::new_v4().to_string());
+        let cwd = root.to_str().unwrap();
+        let chats = root.join("tmp").join(hash(cwd)).join("chats");
+        fs::create_dir_all(&chats).unwrap();
+        for n in 0..52 {
+            let path = chats.join(format!("session-{n}.json"));
+            let id = Uuid::from_u128((n % 51) as u128).to_string();
+            let row = json!({"sessionId":id,"projectHash":hash(cwd),
+                "messages":[{"type":"user","content":"test"}]});
+            fs::write(&path, row.to_string()).unwrap();
+            let time = UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + n);
+            fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+        }
+        let rows = list_sessions(cwd, files_in(&root, cwd));
+        assert_eq!(rows.as_array().unwrap().len(), 51);
+        assert_eq!(rows[0]["updatedAt"], 1_700_000_051);
+        assert_eq!(rows[50]["updatedAt"], 1_700_000_001);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn delete_gemini_json_and_jsonl_only_for_requested_project_and_id() {

@@ -17,6 +17,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelTop,
+  Pin,
+  ArrowDownWideNarrow,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -34,7 +36,7 @@ import type { ChatTarget } from "./CodexChat";
 import { ChatPicker } from "./ChatPicker";
 import { AppAbout } from "./AppAbout";
 import { ChatTasks, type TimedChat } from "./ChatTasks";
-import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease } from "./codexSessionCache";
+import { CodexSessionCache, codexSessionProjectKey, deleteWithPeerRelease, orderedProjects, recentSessions } from "./codexSessionCache";
 import { CopySessionLink, readSessionLink, SessionLinkPreview } from "./SessionLink";
 import {
   canUseNativeOpenDialog,
@@ -183,7 +185,7 @@ function getWindowProjectId() {
   }
 }
 
-function formatRelativeTime(value: number) {
+function elapsed(value: number) {
   if (!value) return "";
 
   const seconds = Math.max(0, Math.floor(Date.now() / 1000) - value);
@@ -198,6 +200,11 @@ function formatRelativeTime(value: number) {
 
   const months = Math.floor(days / 30);
   return `${months} 月`;
+}
+
+function formatRelativeTime(value: number) {
+  if (!value) return "—";
+  return Date.now() / 1000 - value < 60 ? "刚刚" : elapsed(value) + "前";
 }
 
 function getStableViewportHeight() {
@@ -221,6 +228,15 @@ function directoryErrorMessage(error: unknown, action: string) {
 
 function normalizeProjectSearch(value: string) {
   return value.toLowerCase().replace(/\\/g, "/");
+}
+
+const orderKey = "code-terminal.project-order.v1";
+const activityPrefix = orderKey + ".used.";
+function readOrder() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(orderKey) ?? "null");
+    return { manual: saved?.manual === true, pinned: (Array.isArray(saved?.pinned) ? saved.pinned : []) as string[] };
+  } catch { return { manual: false, pinned: [] as string[] }; }
 }
 
 export function App() {
@@ -341,11 +357,33 @@ export function App() {
   const projectListRef = useRef<HTMLElement | null>(null);
   const projectSearchRef = useRef<HTMLInputElement>(null);
   const [projectSearch, setProjectSearch] = useState("");
+  const [order, setOrder] = useState(readOrder);
+  const [activity, setActivity] = useState<Record<string, number>>({});
+  function recordUse(id: string) {
+    const now = Date.now() / 1000;
+    setActivity(previous => ({ ...previous, [id]: now }));
+    try { localStorage.setItem(activityPrefix + id, String(now)); } catch { /* In-memory activity */ }
+  }
+  useEffect(() => {
+    try { localStorage.setItem(orderKey, JSON.stringify(order)); } catch { /* In-memory preferences */ }
+  }, [order]);
+  useEffect(() => {
+    const update = (event: StorageEvent) => {
+      if (!event.key?.startsWith(activityPrefix)) return;
+      const id = event.key.slice(activityPrefix.length);
+      const time = Number(event.newValue);
+      if (Number.isFinite(time)) setActivity(previous => ({ ...previous, [id]: time }));
+    };
+    window.addEventListener("storage", update);
+    return () => window.removeEventListener("storage", update);
+  }, []);
+  const sortedProjects = useMemo(() => orderedProjects(state.projects, activity, order.pinned, order.manual),
+    [state.projects, activity, order]);
   const projectQuery = normalizeProjectSearch(projectSearch.trim());
   const visibleProjects = useMemo(() => projectQuery
-    ? state.projects.filter(project => normalizeProjectSearch(project.name).includes(projectQuery)
+    ? sortedProjects.filter(project => normalizeProjectSearch(project.name).includes(projectQuery)
       || normalizeProjectSearch(project.path).includes(projectQuery))
-    : state.projects, [state.projects, projectQuery]);
+    : sortedProjects, [sortedProjects, projectQuery]);
 
   useEffect(() => {
     if (projectListRef.current) projectListRef.current.scrollTop = 0;
@@ -506,7 +544,15 @@ export function App() {
       setWindowProjectId(initialProjectId);
     }
 
-    const nextState = applyWindowProject(loaded, initialProjectId || loaded.projects[0]?.id || loaded.activeProjectId);
+    const savedActivity: Record<string, number> = {};
+    for (const project of loaded.projects) {
+      const cached = codexSessionCache.get(project)?.[0]?.updatedAt ?? 0;
+      let used = 0;
+      try { used = Number(localStorage.getItem(activityPrefix + project.id)); } catch { /* Optional */ }
+      savedActivity[project.id] = Math.max(cached, Number.isFinite(used) ? used : 0);
+    }
+    setActivity(previous => ({ ...savedActivity, ...previous }));
+    const nextState = applyWindowProject(loaded, initialProjectId || loaded.activeProjectId || loaded.projects[0]?.id);
     if (nextState.projects.length) {
       const id = nextState.activeProjectId || nextState.projects[0].id;
       setBoard(prev => {
@@ -787,7 +833,7 @@ export function App() {
       window.removeEventListener("pointerup", handlePointerUp);
       window.removeEventListener("pointercancel", handlePointerCancel);
     };
-  }, [draggedProjectId, state.projects]);
+  }, [draggedProjectId, sortedProjects]);
 
   async function chooseProject() {
     setError(null);
@@ -883,6 +929,7 @@ export function App() {
   }
 
   async function setActive(projectId: string) {
+    recordUse(projectId);
     setError(null);
     if (windowProjectId) {
       setWindowProjectId(projectId);
@@ -906,21 +953,24 @@ export function App() {
     setCodexSessionErrors((current) => ({ ...current, [key]: null }));
     try {
       const [codex, claude, gemini] = await Promise.allSettled([
-        codexSessionCache.load(project, () => invoke<CodexSessionSummary[]>("list_codex_sessions", { projectId: project.id }), true),
+        codexSessionCache.load(project, () => invoke<CodexSessionSummary[]>("list_codex_sessions", { projectId: project.id }), "complete"),
         invoke<CodexSessionSummary[]>("codex_chat", { projectId: project.id, request: { action: "claudeHistory", provider: "claude" } }),
         invoke<CodexSessionSummary[]>("codex_chat", { projectId: project.id, request: { action: "geminiHistory", provider: "gemini" } }),
       ]);
-      const sessions = [
-        ...(codex.status === "fulfilled" ? codex.value : codexSessionCache.get(project) ?? []),
-        ...(claude.status === "fulfilled" ? claude.value : []),
-        ...(gemini.status === "fulfilled" ? gemini.value : []),
-      ].sort((a, b) => b.updatedAt - a.updatedAt);
       const failure = [codex, claude, gemini].find((result) => result.status === "rejected");
       if (failure) {
         const reason = failure.reason;
         setCodexSessionErrors((current) => ({ ...current, [key]: String(reason) }));
       }
-      setCodexSessionsByProject((current) => ({ ...current, [key]: codexSessionCache.visible(project, sessions) }));
+      setCodexSessionsByProject(current => {
+        const previous = current[key] ?? [];
+        const sessions = recentSessions([
+          ...(codex.status === "fulfilled" ? codex.value : codexSessionCache.get(project) ?? []),
+          ...(claude.status === "fulfilled" ? claude.value : previous.filter(row => row.provider === "claude")),
+          ...(gemini.status === "fulfilled" ? gemini.value : previous.filter(row => row.provider === "gemini")),
+        ]);
+        return { ...current, [key]: codexSessionCache.visible(project, sessions) };
+      });
     } catch (err) {
       setCodexSessionErrors((current) => ({ ...current, [key]: String(err) }));
     } finally {
@@ -998,6 +1048,7 @@ export function App() {
 
   async function selectProject(projectId: string) {
     if (currentProject?.id === projectId) {
+      if (expandedSessionProjectId !== projectId) recordUse(projectId);
       setExpandedSessionProjectId((current) => (current === projectId ? null : projectId));
       return;
     }
@@ -1140,15 +1191,18 @@ export function App() {
 
     if (sourceProjectId === targetProjectId) return;
 
-    const orderedProjects = moveProject(state.projects, sourceProjectId, targetProjectId, placement);
-    if (orderedProjects === state.projects) return;
+    if (order.pinned.includes(sourceProjectId) !== order.pinned.includes(targetProjectId)) return;
+    const orderedProjects = moveProject(sortedProjects, sourceProjectId, targetProjectId, placement);
+    if (orderedProjects === sortedProjects) return;
+    const manual = orderedProjects.map(row => state.projects.find(p => p.id === row.id)!);
 
     setState((current) => ({
       ...current,
-      projects: orderedProjects,
+      projects: manual,
     }));
     try {
-      await persistProjectOrder(orderedProjects);
+      await persistProjectOrder(manual);
+      setOrder(current => ({ ...current, manual: true }));
     } catch (err) {
       setError(String(err));
       void loadState().catch((loadError) => setError(String(loadError)));
@@ -1294,6 +1348,7 @@ export function App() {
     setOpeningProjectWindowId(projectId);
     try {
       await invoke("open_project_window", { projectId });
+      recordUse(projectId);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -1494,6 +1549,11 @@ export function App() {
   const showSidebarBrand = !hasCustomWindowChrome || isMacNativeChrome || mobileProjectsOpen;
   const projectActions = (
     <div className="project-root-actions">
+      <button className="sidebar-icon" type="button" aria-pressed={!order.manual}
+        title={order.manual ? "切换为最近使用排序" : "当前按最近使用排序，点击切换为手动排序"}
+        aria-label="按最近使用排序" onClick={() => setOrder(current => ({ ...current, manual: !current.manual }))}>
+        {order.manual ? <GripVertical size={16} /> : <ArrowDownWideNarrow size={16} />}
+      </button>
       <button className="sidebar-icon" type="button" title="打开项目" aria-label="打开项目" onClick={chooseProject}>
         <FolderPlus size={16} />
       </button>
@@ -1893,7 +1953,13 @@ export function App() {
                           <span className="project-path">{project.path}</span>
                         </span>
                       </button>
-                      <span className="project-time">{formatRelativeTime(project.lastOpenedAt)}前</span>
+                      <button className="project-time" type="button" aria-pressed={order.pinned.includes(project.id)}
+                        title={(order.pinned.includes(project.id) ? "取消置顶" : "置顶项目") + " · " + formatRelativeTime(project.lastOpenedAt)}
+                        aria-label={"置顶项目 " + project.name}
+                        onClick={() => setOrder(current => ({ ...current, pinned: current.pinned.includes(project.id)
+                          ? current.pinned.filter(id => id !== project.id) : [...current.pinned, project.id] }))}>
+                        <Pin size={12} /><span>{formatRelativeTime(project.lastOpenedAt)}</span>
+                      </button>
                       <button
                         aria-label={`从列表移除项目 ${project.name}`}
                         className="project-remove-button"
@@ -1941,13 +2007,15 @@ export function App() {
                               }`}
                               type="button"
                               title={`${session.title}\n${session.cwd}`}
-                              onClick={() => session.provider && session.provider !== "codex"
-                                ? openChat(project.id, session.id, session.title, session.provider)
-                                : void resumeCodexSession(project.id, session.id, session.title, terminalMode)}
+                              onClick={() => {
+                                recordUse(project.id);
+                                if (session.provider && session.provider !== "codex") openChat(project.id, session.id, session.title, session.provider);
+                                else void resumeCodexSession(project.id, session.id, session.title, terminalMode);
+                              }}
                             >
                               <i aria-hidden="true" className={"chat-brand chat-brand-" + (session.provider ?? "codex")} />
                               <span>{session.provider === "claude" ? "Claude · " : session.provider === "gemini" ? "Gemini · " : ""}{session.title}</span>
-                              <small>{formatRelativeTime(session.updatedAt)}前</small>
+                              <small>{formatRelativeTime(session.updatedAt)}</small>
                             </button>
                             <div className="session-row-actions">
                               {!isTauriRuntime() && (session.provider ?? "codex") === "codex" && <CopySessionLink projectId={project.id}
@@ -2436,7 +2504,7 @@ export function App() {
                     {splitChat && slot !== undefined && <div className="chat-pane-tools">
                     {visible && <ChatPicker kind="project" label={label + " · 切换项目"}
                       icon={<Folder size={14} />} caption={project.name} hint={project.path} value={project.id}
-                      searchable choices={state.projects.map(p => ({ value: p.id, label: p.name, detail: p.path }))}
+                      searchable choices={sortedProjects.map(p => ({ value: p.id, label: p.name, detail: p.path }))}
                       onChange={id => { if (id !== project.id) switchProject(id, slot); }} />}
                     <button type="button" className="chat-pane-heading" aria-pressed={selected}
                       onClick={activate} title={title}>
@@ -2469,6 +2537,7 @@ export function App() {
                         }
                       }}
                       onFinish={() => void loadCodexSessions(project)}
+                      onSent={() => recordUse(project.id)}
                       onRelease={() => {
                         setChatTargets(prev => ({ ...prev, [key]: { projectId: project.id, provider: "codex", serial: (prev[key]?.serial ?? 0) + 1 } }));
                         setChatStates(prev => ({ ...prev, [key]: { provider: "codex", busy: false, pending: false } }));

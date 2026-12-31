@@ -1,4 +1,22 @@
-import type { CodexSessionSummary } from "./types";
+import type { CodexSessionSummary, Project } from "./types";
+
+export function orderedProjects(projects: Project[], activity: Record<string, number>, pinned: string[], manual: boolean) {
+  const pins = new Set(pinned);
+  return projects.map(project => ({ ...project,
+    lastOpenedAt: Math.max(project.lastOpenedAt, activity[project.id] ?? 0),
+  })).sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)) ||
+    (manual || pins.has(a.id) ? 0 : b.lastOpenedAt - a.lastOpenedAt));
+}
+
+export function recentSessions(rows: CodexSessionSummary[]) {
+  const unique = new Map<string, CodexSessionSummary>();
+  for (const row of rows) {
+    const key = (row.provider ?? "codex") + ":" + row.id;
+    const prev = unique.get(key);
+    if (!prev || row.updatedAt > prev.updatedAt) unique.set(key, row);
+  }
+  return [...unique.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
 
 type ProjectIdentity = { id: string; path: string };
 type CacheStorage = Pick<Storage, "getItem" | "setItem">;
@@ -125,7 +143,7 @@ export class CodexSessionCache {
         const saved: unknown = raw ? JSON.parse(raw) : null;
         if (saved && typeof saved === "object" && "version" in saved && saved.version === 1 && "sessions" in saved) {
           const sessions = parseSessions(saved.sessions);
-          if (sessions) this.memory.set(key, sessions);
+          if (sessions) this.memory.set(key, recentSessions(sessions));
         }
       } catch {
         // Private browsing, invalid JSON and disabled storage still allow live history.
@@ -134,7 +152,7 @@ export class CodexSessionCache {
     return this.memory.get(key);
   }
 
-  load(project: ProjectIdentity, fetchSessions: () => Promise<CodexSessionSummary[]>, force = false): Promise<CodexSessionSummary[]> {
+  load(project: ProjectIdentity, fetchSessions: () => Promise<CodexSessionSummary[]>, force: boolean | "complete" = false): Promise<CodexSessionSummary[]> {
     const key = codexSessionProjectKey(project);
     const cached = this.get(project);
     if (!force && cached !== undefined) return Promise.resolve(cached);
@@ -145,7 +163,7 @@ export class CodexSessionCache {
     const request = Promise.resolve().then(fetchSessions).then(value => {
       const sessions = parseSessions(value);
       if (!sessions) throw new Error("历史会话数据格式无效");
-      const merged = this.visible(project, mergeSessions(this.memory.get(key) ?? [], sessions));
+      const merged = this.visible(project, force === "complete" ? recentSessions(sessions) : mergeSessions(this.memory.get(key) ?? [], sessions));
       this.memory.set(key, merged);
       try {
         this.storage().setItem(storagePrefix + key, JSON.stringify({ version: 1, sessions: merged }));

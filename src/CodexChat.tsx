@@ -152,6 +152,7 @@ export function CodexChat({
   visible,
   onStatus,
   onFinish,
+  onSent,
   onRelease,
   onTerminal,
 }: {
@@ -161,6 +162,7 @@ export function CodexChat({
   visible: boolean;
   onStatus: (status: ChatStatus) => void;
   onFinish: () => void;
+  onSent: () => void;
   onRelease: () => void;
   onTerminal: (threadId: string) => void;
 }) {
@@ -682,6 +684,7 @@ export function CodexChat({
         });
         setStream((prev) => mergeTurn(prev, result.turn));
       }
+      onSent();
       if (answer) answered?.();
       else {
         setDraft("");
