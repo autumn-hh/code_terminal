@@ -10,6 +10,11 @@
 }
 .room-members-heading { display: flex; align-items: center; justify-content: space-between; padding-left: 6px; gap: 6px; }
 .room-members-heading small { margin-left: 4px; font-weight: 400; }
+.room-member-permission {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 6px 8px; padding-inline: 6px; color: var(--terminal-muted);
+}
+.room-members .room-member-permission select { color: var(--terminal-fg); min-width: 0; }
 .room-member-settings { padding: 2px 6px 10px; }
 .room-member .room-member-summary {
   justify-content: flex-start;

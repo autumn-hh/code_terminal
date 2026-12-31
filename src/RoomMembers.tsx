@@ -98,7 +98,7 @@ export function RoomMembers({ projectId, direct, members, statusFor, hostId, onH
         <Plus size={16} />
       </button>
     </div>
-    {!direct && members.some(m => m.provider === "claude") && <label>Claude 权限
+    {!direct && members.some(m => m.provider === "claude") && <label className="room-member-permission">Claude 权限
       <select aria-label="聊天室 Claude 权限" disabled={disabled} value={claudeFull ? "full" : "read"}
         onChange={e => onClaudeFull(e.target.value === "full")}>
         <option value="read">只读</option><option value="full">完全访问</option>

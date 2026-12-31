@@ -29,7 +29,7 @@
 .room-bar { padding: 8px 14px; border-bottom: 1px solid var(--ui-line); }
 .room-bar small, .room-answer strong small, .room-intro, .room-actions label { color: var(--terminal-muted); }
 .room-bar small { margin-left: auto; overflow-wrap: anywhere; }
-.room-main :is(select,button) {
+.discussion-room select, .room-main button {
   color: inherit; background: var(--terminal-bg); border: 1px solid var(--ui-line);
   border-radius: var(--ui-radius); min-height: 32px; max-width: 100%; padding: 4px 8px; font-size: 13px; cursor: pointer;
   overflow-wrap: anywhere;
@@ -50,10 +50,10 @@
 .room-main .room-options > button { margin: 16px 0 0 auto; padding-inline: 20px; background: var(--ui-selected); }
 .room-bar > button, .room-actions > button { background: transparent; border-color: transparent; }
 .room-bar > button[aria-expanded=true] { background: var(--ui-selected); }
-.room-main :is(button,select):focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
-.room-main :is(select,button):enabled:hover { border-color: var(--terminal-accent); }
+.discussion-room select:focus-visible, .room-main button:focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: 1px; }
+.discussion-room select:enabled:hover, .room-main button:enabled:hover { border-color: var(--terminal-accent); }
 .room-bar > button:enabled:hover, .room-actions > button:not(.room-send):enabled:hover { background: var(--ui-hover); border-color: transparent; }
-.room-main :disabled { opacity: .5; cursor: default; }
+.room-main :disabled, .room-members select:disabled { opacity: .5; cursor: default; }
 .room-log { flex: 1; min-height: 0; overflow: auto; padding: 18px max(14px, (100% - 820px)/2); scrollbar-width: thin; }
 .room-intro { margin: 10vh auto 0; text-align: center; font-size: 13px; line-height: 1.6; }
 .room-intro > svg { color: var(--terminal-accent); }
