@@ -927,7 +927,15 @@ textarea {
   display: grid; place-items: center; flex: none; width: 30px; height: 30px;
   background: transparent; color: var(--terminal-muted); border-radius: 6px; cursor: pointer;
 }
-.chat-layout-controls button:hover, .chat-pane-tools > button:not(.chat-pane-heading, .chat-project):hover {
+.chat-layout-controls .chat-close-session {
+  order: 1; display: inline-flex; align-items: center; justify-content: center;
+  gap: 4px; width: auto; min-width: 30px; padding: 0 6px; font-size: 12px; white-space: nowrap;
+}
+.chat-layout-controls .chat-close-session:disabled { opacity: .5; cursor: default; }
+@media (max-width: 800px) {
+  .chat-close-session span { display: none; }
+}
+.chat-layout-controls button:enabled:hover, .chat-pane-tools > button:not(.chat-pane-heading, .chat-project):hover {
   color: var(--terminal-accent); background: var(--terminal-panel);
 }
 .chat-pane-tools button:focus-visible, .chat-layout-controls button:focus-visible, .chat-layout-select:focus-visible {

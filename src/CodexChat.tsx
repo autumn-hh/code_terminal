@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Box, ChevronDown, ChevronUp, Plus, ShieldCheck, Shield, Zap, Square, X } from "lucide-react";
 import { invoke, isTauriRuntime, uploadAttachment } from "./tauriRuntime";
 import { McpPanel } from "./McpPanel";
@@ -147,6 +148,7 @@ function remember(key: string, value?: Connection) {
 }
 
 export function CodexChat({
+  toolbar,
   pane,
   project,
   target,
@@ -157,6 +159,7 @@ export function CodexChat({
   onRelease,
   onTerminal,
 }: {
+  toolbar: HTMLDivElement | null;
   pane: Pane;
   project: Project;
   target?: ChatTarget;
@@ -801,6 +804,13 @@ export function CodexChat({
   const toggleLabel = composerExpanded ? "收起辅助输入区" : "展开辅助输入区";
   return (
     <section className="codex-chat" aria-label={name + " 对话"} hidden={!visible}>
+      {toolbar && (session || threadId || offline) && createPortal(
+        <button type="button" className="chat-close-session" disabled={!!closeBlocked}
+          onClick={closeConversation} aria-label="关闭当前会话"
+          title={closeBlocked || "关闭当前会话，保留历史记录"}>
+          <X size={15} aria-hidden="true" /><span>关闭会话</span>
+        </button>, toolbar
+      )}
       <div
         ref={log}
         className="chat-log"
@@ -1160,12 +1170,6 @@ export function CodexChat({
           {!composerExpanded && active && !prompt && (
             <button type="button" className="chat-fold-stop" disabled={busy} onClick={interrupt} aria-label="中断回复">
               <Square size={13} fill="currentColor" />中断
-            </button>
-          )}
-          {(session || threadId || offline) && (
-            <button type="button" disabled={!!closeBlocked} onClick={closeConversation}
-              title={closeBlocked || "关闭当前会话，保留历史记录"}>
-              <X size={14} aria-hidden="true" />关闭会话
             </button>
           )}
         </div>

@@ -279,6 +279,7 @@ export function App() {
     catch { /* Keep layout changes for the current window. */ }
   }, [savedBoard, sessionLink]);
   const [chatTargets, setChatTargets] = useState<Record<string, ChatTarget>>({});
+  const [chatToolbar, setChatToolbar] = useState<HTMLDivElement | null>(null);
   const [chatStates, setChatStates] = useState<Record<string, TimedChat>>({});
   const [error, setError] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -2453,7 +2454,7 @@ export function App() {
               <SquareTerminal size={15} aria-hidden="true" />终端
             </button>
             {showChat && <span title={target?.title || currentProject.path}>{target?.title || currentProject.name}</span>}
-            {showChat && <div className="chat-layout-controls">
+            {showChat && <div className="chat-layout-controls" ref={setChatToolbar}>
               <Columns2 size={16} aria-hidden="true" />{layoutPicker}
               <select className="chat-layout-select" aria-label="切换或恢复对话窗口" value={activeKey}
                 onChange={e => {
@@ -2521,6 +2522,7 @@ export function App() {
                       onClick={() => setTiles(hideTile(tiles, slot))}><X size={15}/></button></div>}
                     <CodexChat
                       key={chat?.serial ?? 0}
+                      toolbar={selected && visible ? chatToolbar : null}
                       pane={pane}
                       project={project}
                       target={chat}
